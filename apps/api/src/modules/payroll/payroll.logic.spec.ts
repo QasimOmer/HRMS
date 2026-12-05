@@ -145,3 +145,44 @@ describe('medical allowance & tax lines', () => {
     expect(serviceMonths('2026-05-01', '2026-04-30')).toBe(0);
   });
 });
+
+describe('food & travel allowance details on the salary slip', () => {
+  const day = (d: number, worked: number, extra: Partial<{ status: string; workFromHome: boolean; earlyLeave: boolean }> = {}) => ({ date: `2026-11-${String(d).padStart(2, '0')}`, status: 'PRESENT', workedMinutes: worked, scheduledMinutes: 480, workFromHome: false, earlyLeave: false, ...extra });
+  const rule = (enabled: boolean, dailyAmount: number, minWorkedMinutes: number) => ({ enabled, dailyAmount, minWorkedMinutes, excludeEarlyLeave: false });
+  // 4 full office days, 1 short office day (5 h), 1 work-from-home day.
+  const days = [day(2, 540), day(3, 540), day(4, 540), day(5, 540), day(6, 300), day(9, 480, { workFromHome: true })];
+  const slip = (food: boolean, travel: boolean, remote = false) =>
+    calcPayslip(base({ dailyAllowances: { food: rule(food, 300, 480), travel: rule(travel, 200, 240), days, remote } }));
+
+  it('both allowances: details match the earnings lines exactly (no double counting)', () => {
+    const r = slip(true, true);
+    expect(r.allowances).toEqual([
+      expect.objectContaining({ code: 'FOOD', dailyRate: 300, officeDays: 5, payableDays: 4, amount: 1200 }),
+      expect.objectContaining({ code: 'TRAVEL', dailyRate: 200, officeDays: 5, payableDays: 5, amount: 1000 }),
+    ]);
+    expect(r.lines.filter((l) => l.code === 'FOOD').map((l) => l.amount)).toEqual([1200]);
+    expect(r.lines.filter((l) => l.code === 'TRAVEL').map((l) => l.amount)).toEqual([1000]);
+    expect(r.gross).toBe(100_000 + 1200 + 1000);
+  });
+  it('only food / only travel: the other allowance has no detail and no line', () => {
+    expect(slip(true, false).allowances.map((a) => a.code)).toEqual(['FOOD']);
+    expect(slip(true, false).lines.some((l) => l.code === 'TRAVEL')).toBe(false);
+    expect(slip(false, true).allowances.map((a) => a.code)).toEqual(['TRAVEL']);
+    expect(slip(false, true).lines.some((l) => l.code === 'FOOD')).toBe(false);
+  });
+  it('neither (both off, or a remote employee): no allowance section and no lines', () => {
+    for (const r of [slip(false, false), slip(true, true, true)]) {
+      expect(r.allowances).toEqual([]);
+      expect(r.lines.some((l) => l.code === 'FOOD' || l.code === 'TRAVEL')).toBe(false);
+    }
+  });
+  it('eligible but no qualifying day (only short days): no food row, travel still paid', () => {
+    const short = [day(2, 300), day(3, 300)];
+    const r = calcPayslip(base({ dailyAllowances: { food: rule(true, 300, 480), travel: rule(true, 200, 240), days: short, remote: false } }));
+    expect(r.allowances.map((a) => [a.code, a.payableDays, a.amount])).toEqual([['TRAVEL', 2, 400]]);
+  });
+  it('work-from-home days are not office days; officeAllowanceDays gives the same paid days as before', () => {
+    expect(officeAllowanceDays(rule(true, 300, 480), days, false)).toBe(4);
+    expect(officeAllowanceDays(rule(true, 300, 480), days, true)).toBe(0);
+  });
+});

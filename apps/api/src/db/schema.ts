@@ -1670,6 +1670,8 @@ export const lateDeductions = pgTable(
     /** The policy used for the proposal (type, value, threshold). */
     policy: jsonb('policy').$type<Record<string, unknown>>().notNull(),
     status: text('status', { enum: ['PENDING', 'APPROVED', 'REJECTED', 'PROCESSED', 'CANCELLED'] }).notNull().default('PENDING'),
+    /** Approval workflow step (LATE_DEDUCTION: HR), shown in the Approvals inbox while pending. */
+    currentStep: text('current_step'),
     decidedByUserId: uuid('decided_by_user_id'),
     decidedAt: ts('decided_at'),
     decisionNote: text('decision_note'),

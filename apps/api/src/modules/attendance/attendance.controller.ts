@@ -25,7 +25,7 @@ import { als, currentUser } from '../../common/context';
 import { randomToken, sha256 } from '../../common/crypto';
 import { Audit, Public, RequireAny, SkipAudit, SkipCsrf, RequireModule } from '../../common/decorators';
 import { badRequest, forbidden } from '../../common/errors';
-import { addDays, localMinutes, monthRange, todayIn, zonedInstant } from '../../common/tz';
+import { localMinutes, monthRange, todayIn } from '../../common/tz';
 import { one, scoped } from '../../common/util';
 import { zp } from '../../common/zod.pipe';
 import { ApprovalsService } from '../../core/approvals.service';
@@ -552,7 +552,6 @@ export class AttendanceController {
 
   private async applyCorrection(id: string) {
     const c = one(await this.db.tx.select().from(attendanceCorrections).where(eq(attendanceCorrections.id, id)));
-    const t = await this.svc.tenant();
     const punches = [];
     const { inAt, outAt } = await this.svc.correctionTimes(c.employeeId, c.date, c.checkIn ?? undefined, c.checkOut ?? undefined);
     if (inAt) punches.push({ employeeId: c.employeeId, at: inAt, type: 'IN' as const, note: `Correction ${c.id}` });

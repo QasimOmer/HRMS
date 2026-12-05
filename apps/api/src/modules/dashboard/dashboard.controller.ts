@@ -46,6 +46,7 @@ const TABLES: Record<Exclude<WorkflowType, 'PAYROLL'>, { table: string; label: s
   TEAM_TRANSFER: { table: 'team_transfer_requests', label: 'Team transfer', link: '/teams' },
   MEDICAL_CLAIM: { table: 'medical_claims', label: 'Medical claim', link: '/medical' },
   LOAN_REQUEST: { table: 'loans', label: 'Loan request', link: '/loans' },
+  LATE_DEDUCTION: { table: 'late_deductions', label: 'Late attendance deduction', link: '/late-attendance?tab=deductions&status=PENDING' },
 };
 
 @Controller()

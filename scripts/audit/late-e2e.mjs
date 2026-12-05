@@ -190,6 +190,28 @@ await T('LATE-FUN-06', 'Notices', 'HR', 'HR issues an additional official notice
   return ok(a.status < 300 && b.status < 300 && rows.length === 1 && sent && m.length === 1 && rows[0].issued_by_user_id === P.hr.userId, `${a.status}/${b.status}; ${rows.length} notice; email ${sent?.email_status}; delivered ${m.length}`);
 });
 
+/* ---------------- Approvals workflow (existing engine, inbox and notifications) ---------------- */
+await T('LATE-APR-01', 'Approvals', 'HR', 'The repeated violation’s deduction appears in HR’s existing Approvals inbox', 'Inbox item LATE_DEDUCTION at the HR step; approver notification; workflow submission recorded', async (s) => {
+  s('GET /approvals/inbox as Hira (HR); check notifications and approval_actions');
+  const inbox = (await U.hr.get('/approvals/inbox')).data;
+  const item = inbox.find((i) => i.workflow === 'LATE_DEDUCTION' && i.id === dedId);
+  const note = await q("select title from notifications where tenant_id = $1 and user_id = $2 and type = 'approval.late_deduction'", [tA, P.hr.userId]);
+  const sub = await q("select action, step, actor_user_id from approval_actions where tenant_id = $1 and entity_id = $2 order by created_at", [tA, dedId]);
+  return ok(item && item.employeeId === P.late.id && item.step === 'HR' && item.link.includes('/late-attendance') && note.length >= 1 && sub[0]?.action === 'SUBMIT' && sub[0].step === 'HR', `inbox: ${item ? `${item.label} for ${item.employeeName} at ${item.step}` : 'missing'}; approver notifications ${note.length}; workflow ${sub.map((x) => `${x.action}/${x.step}/${x.actor_user_id ? 'user' : 'system'}`).join(', ')}`, 'Allowed');
+});
+await T('LATE-APR-02', 'Approvals', 'Operations / Team Lead / Employee', 'Only deduction approvers see it in their Approvals inbox', 'Not in the inbox of Operations, the Team Lead or the employee', async (s) => {
+  s('GET /approvals/inbox as Osman (Operations), Talat (Team Lead) and Lubna (employee)');
+  const has = async (c) => (await c.get('/approvals/inbox')).data.some((i) => i.workflow === 'LATE_DEDUCTION');
+  const r = [await has(U.ops), await has(U.tl), await has(U.late)];
+  return ok(r.every((x) => !x), `Operations ${r[0]}, Team Lead ${r[1]}, employee ${r[2]}`, 'Denied');
+});
+await T('LATE-APR-03', 'Approvals', 'HR', 'HR can lower but not raise the policy amount', 'Raising refused (400 AMOUNT_TOO_HIGH); nothing changes', async (s) => {
+  s('Approve with an amount above the proposal');
+  const r = await U.hr.post(`/late/deductions/${dedId}/decision`, { approve: true, amount: 999999 });
+  const st = (await deds(P.late.id))[0];
+  return ok(r.status === 400 && r.data.code === 'AMOUNT_TOO_HIGH' && st.status === 'PENDING', `${r.status} ${r.data.code}; still ${st.status}`, 'Denied');
+});
+
 /* ---------------- 7–8: payroll ---------------- */
 let run;
 await T('LATE-PAY-01', 'Payroll', 'HR', 'A pending deduction is not in payroll', 'No late deduction line while pending', async (s) => {
@@ -216,6 +238,14 @@ await T('LATE-PAY-02', 'Payroll', 'HR', 'HR approves the deduction: exact amount
   const decSlip = (await U.hr.get(`/payroll/runs/${dec2.data.id}`)).data.payslips.find((p) => p.employeeId === P.late.id);
   return ok(dec.status < 300 && line && line.amount === st.amount && Math.abs(before.net - after.net - st.amount) < 0.01 && fin.data?.status === 'APPROVED' && st.status === 'PROCESSED' && slipMine && pdf.status === 200 && !decSlip.lines.some((l) => l.code === 'LATE_ATTENDANCE'),
     `approve ${dec.status}; line "${line?.label}" ${line?.amount}; net ${before.net} → ${after.net}; run ${fin.data?.status}; deduction ${st.status}; employee sees slip ${!!slipMine}, PDF ${pdf.status}; December run line: ${decSlip.lines.some((l) => l.code === 'LATE_ATTENDANCE')}`);
+});
+
+await T('LATE-APR-04', 'Approvals', 'HR', 'After HR approves, the item leaves the inbox and the decision is in the workflow history', 'Not in inbox; APPROVE action by Hira; employee notified', async (s) => {
+  s('GET /approvals/inbox as HR; read approval_actions and the employee’s notifications');
+  const inbox = (await U.hr.get('/approvals/inbox')).data;
+  const acts = await q('select action, actor_user_id from approval_actions where tenant_id = $1 and entity_id = $2 order by created_at', [tA, dedId]);
+  const emp = await q("select title from notifications where tenant_id = $1 and user_id = $2 and type = 'decision.late_deduction'", [tA, P.late.userId]);
+  return ok(!inbox.some((i) => i.id === dedId) && acts.some((a) => a.action === 'APPROVE' && a.actor_user_id === P.hr.userId) && emp.length === 1, `in inbox: ${inbox.some((i) => i.id === dedId)}; history ${acts.map((a) => a.action).join(' → ')}; employee notified ${emp.length}`, 'Allowed');
 });
 
 /* ---------------- 9: duplicates ---------------- */

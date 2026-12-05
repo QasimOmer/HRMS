@@ -1,6 +1,7 @@
 import PDFDocument from 'pdfkit';
 import { DEFAULT_PAYSLIP_TEMPLATE, type PayslipTemplate } from '@hrms/shared';
 import type { PayslipLine } from '../../db/schema';
+import type { AllowanceDetail } from './payroll.logic';
 
 export interface PayslipPdfData {
   company: string;
@@ -24,6 +25,8 @@ export interface PayslipPdfData {
   generatedOn?: string;
   /** Official company website from Company Settings: a clickable link in the footer. */
   website?: string | null;
+  /** Food / travel allowance details (eligible employees only). */
+  allowances?: AllowanceDetail[];
 }
 
 const fmt = (n: number, cur: string) => `${cur} ${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -160,6 +163,29 @@ export function renderPayslipPdf(d: PayslipPdfData): Promise<Buffer> {
     const y1 = table('Earnings & allowances', earnings, d.gross, 'Gross salary', 48, half);
     const y2 = table('Deductions', deductions, d.totalDeductions, 'Total deductions', 48 + half + 16, half);
     y = Math.max(y1, y2) + 10;
+
+    // Food & travel allowances: how each was worked out (only for allowances the employee is eligible for).
+    if (d.allowances?.length) {
+      const cols = [{ h: 'Allowance', w: 0.3 }, { h: 'Rate per office day', w: 0.19 }, { h: 'Office days', w: 0.15 }, { h: 'Qualifying days', w: 0.17 }, { h: 'Amount', w: 0.19 }];
+      // Same look as the earnings / deductions tables (template accent colour, brand title).
+      doc.rect(48, y, W, 22).fill(t.accentColor);
+      doc.fillColor(isDark(t.accentColor) ? '#ffffff' : brand).font(strong).fontSize(fs + 0.5).text('Food & travel allowances', 56, y + 7);
+      y += 30;
+      let cx = 48;
+      doc.fillColor(muted).font(strong).fontSize(fs - 0.5);
+      cols.forEach((c, k) => { doc.text(c.h, cx + 8, y, { width: W * c.w - 16, align: k === 0 ? 'left' : 'right', lineBreak: false }); cx += W * c.w; });
+      y += 16;
+      doc.font(regular).fontSize(fs).fillColor(ink);
+      for (const a of d.allowances) {
+        const cells = [a.label, fmt(a.dailyRate, d.currency), String(a.officeDays), String(a.payableDays), fmt(a.amount, d.currency)];
+        cx = 48;
+        cells.forEach((v, k) => { doc.text(v, cx + 8, y, { width: W * cols[k]!.w - 16, align: k === 0 ? 'left' : 'right', lineBreak: false }); cx += W * cols[k]!.w; });
+        y += 16;
+      }
+      const rules = d.allowances.map((a) => `${a.label}: office days with at least ${Math.round((a.minWorkedMinutes / 60) * 10) / 10} h worked${a.excludeEarlyLeave ? ', not leaving early' : ''}`).join(' · ');
+      doc.fillColor(muted).fontSize(7.5).text(`${rules}. Work-from-home days do not qualify. Included in earnings above.`, 48, y + 2, { width: W });
+      y += 24;
+    }
 
     doc.rect(48, y, W, 44).fill(brand);
     const netInk = isDark(brand) ? '#ffffff' : ink;

@@ -183,6 +183,13 @@
       "when": 1796464403561,
       "tag": "0025_late_attendance",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1796469957033,
+      "tag": "0026_late_deduction_approvals",
+      "breakpoints": true
     }
   ]
 }

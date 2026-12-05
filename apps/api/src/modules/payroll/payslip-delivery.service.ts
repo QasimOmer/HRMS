@@ -1,4 +1,5 @@
 import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
+import type { AllowanceDetail } from './payroll.logic';
 import { PERMISSIONS as P, payslipAutomation, payslipDuePeriod, payslipEmail, payslipTemplate, type PayslipTemplate } from '@hrms/shared';
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { als } from '../../common/context';
@@ -84,6 +85,7 @@ export class PayslipDeliveryService implements OnApplicationBootstrap {
       logo: b.logo,
       website: b.website,
       generatedOn: localDate(new Date(), b.timezone),
+      allowances: (p.snapshot as { allowances?: AllowanceDetail[] }).allowances,
     };
   }
 

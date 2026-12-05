@@ -158,6 +158,7 @@ export class PayrollService {
         employedDays: employedDays.length,
         foodDays: r.foodDays,
         travelDays: r.travelDays,
+        allowances: r.allowances,
         workArrangement: e.workArrangement,
         loanDeductions: r.loanDeductions,
         incentiveIds: incs.map((i) => i.id),

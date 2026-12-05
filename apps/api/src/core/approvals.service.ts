@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { PERMISSIONS, WORKFLOWS, type ApprovalStepKey, type RequestStatus, type WorkflowStep, type WorkflowType } from '@hrms/shared';
 import { and, asc, eq } from 'drizzle-orm';
-import { currentUser } from '../common/context';
+import { als, currentUser } from '../common/context';
 import { badRequest, forbidden } from '../common/errors';
 import { DbService } from '../db/db.service';
 import { approvalActions, employees, users } from '../db/schema';
@@ -60,21 +60,26 @@ export class ApprovalsService {
       const lead = await this.scope.teamLeadOf(employeeId);
       await this.notify.notifyUsers([lead?.userId], n);
     } else {
-      await this.notify.notifyPermission(step.permission, n, currentUser().userId);
+      await this.notify.notifyPermission(step.permission, n, als.getStore()?.user?.userId);
     }
   }
 
-  /** Start a workflow. Returns the initial status/step to persist. */
+  /**
+   * Start a workflow. Returns the initial status/step to persist. Without a signed-in user (requests the system
+   * raises itself, e.g. a late-attendance deduction from a biometric punch) the submission is recorded without an actor.
+   */
   async submit(type: WorkflowType, entityId: string, employeeId: string, d: Describe): Promise<WorkflowResult> {
-    const user = currentUser();
+    const store = als.getStore();
+    const tenantId = store?.user?.tenantId ?? store?.tenantId;
+    if (!tenantId) throw new Error('No tenant context');
     const first = await this.resolveStep(type, 0, employeeId);
     await this.db.tx.insert(approvalActions).values({
-      tenantId: user.tenantId,
+      tenantId,
       workflow: type,
       entityId,
       step: first?.key ?? null,
       action: 'SUBMIT',
-      actorUserId: user.userId,
+      actorUserId: store?.user?.userId ?? null,
     });
     if (!first) return { status: 'APPROVED', currentStep: null, final: true };
     await this.notifyApprovers(type, first, employeeId, d);

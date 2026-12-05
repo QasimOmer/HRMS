@@ -60,6 +60,8 @@ export interface PayslipResult {
   loanDeductions: { loanId: string; amount: number }[];
   foodDays: number;
   travelDays: number;
+  /** Food / travel allowances paid this month, with how they were worked out (none when not paid). */
+  allowances: AllowanceDetail[];
 }
 
 /**
@@ -67,10 +69,38 @@ export interface PayslipResult {
  * days), present or late, at least the required minutes, and not an early-leave day when the rule excludes those.
  */
 export function officeAllowanceDays(rule: DailyAllowanceRule, days: AttendanceDayLite[], remote: boolean): number {
-  if (!rule.enabled || remote || !(rule.dailyAmount > 0)) return 0;
-  return days.filter(
-    (d) => ['PRESENT', 'LATE'].includes(d.status) && !d.workFromHome && d.workedMinutes >= rule.minWorkedMinutes && !(rule.excludeEarlyLeave && d.earlyLeave),
-  ).length;
+  return allowanceDetail('FOOD', rule, days, remote)?.payableDays ?? 0;
+}
+
+/** How a food or travel allowance was worked out for a salary slip (shown on the slip and its PDF). */
+export interface AllowanceDetail {
+  code: 'FOOD' | 'TRAVEL';
+  label: string;
+  dailyRate: number;
+  /** Working days attended in the office (present or late, not work from home). */
+  officeDays: number;
+  /** Office days that met the rule (minimum hours, not an early-leave day when excluded): the days paid. */
+  payableDays: number;
+  amount: number;
+  minWorkedMinutes: number;
+  excludeEarlyLeave: boolean;
+}
+
+/** The allowance for an eligible employee (rule on, office worker, a daily amount set); null when not eligible. */
+export function allowanceDetail(code: AllowanceDetail['code'], rule: DailyAllowanceRule, days: AttendanceDayLite[], remote: boolean): AllowanceDetail | null {
+  if (!rule.enabled || remote || !(rule.dailyAmount > 0)) return null;
+  const office = days.filter((d) => ['PRESENT', 'LATE'].includes(d.status) && !d.workFromHome);
+  const payableDays = office.filter((d) => d.workedMinutes >= rule.minWorkedMinutes && !(rule.excludeEarlyLeave && d.earlyLeave)).length;
+  return {
+    code,
+    label: code === 'FOOD' ? 'Food allowance' : 'Travel allowance',
+    dailyRate: rule.dailyAmount,
+    officeDays: office.length,
+    payableDays,
+    amount: round2(payableDays * rule.dailyAmount),
+    minWorkedMinutes: rule.minWorkedMinutes,
+    excludeEarlyLeave: rule.excludeEarlyLeave,
+  };
 }
 
 export function calcPayslip(i: PayslipInput): PayslipResult {
@@ -89,15 +119,19 @@ export function calcPayslip(i: PayslipInput): PayslipResult {
 
   if (i.medicalAllowance > 0) lines.push({ kind: 'ALLOWANCE', code: 'MEDICAL_ALLOWANCE', label: 'Medical allowance', amount: round2(i.medicalAllowance) });
 
-  let foodDays = 0;
-  let travelDays = 0;
+  // Food and travel: one calculation per allowance; the earnings line and the slip's detail use the same figures.
+  const allowances: AllowanceDetail[] = [];
   if (i.dailyAllowances) {
     const a = i.dailyAllowances;
-    foodDays = officeAllowanceDays(a.food, a.days, a.remote);
-    travelDays = officeAllowanceDays(a.travel, a.days, a.remote);
-    if (foodDays > 0) lines.push({ kind: 'ALLOWANCE', code: 'FOOD', label: `Food allowance (${foodDays} office day${foodDays === 1 ? '' : 's'})`, amount: round2(foodDays * a.food.dailyAmount) });
-    if (travelDays > 0) lines.push({ kind: 'ALLOWANCE', code: 'TRAVEL', label: `Travel allowance (${travelDays} office day${travelDays === 1 ? '' : 's'})`, amount: round2(travelDays * a.travel.dailyAmount) });
+    for (const d of [allowanceDetail('FOOD', a.food, a.days, a.remote), allowanceDetail('TRAVEL', a.travel, a.days, a.remote)]) {
+      // Shown only when paid: no empty section or zero amount for an allowance the person didn't earn this month.
+      if (!d || d.amount <= 0) continue;
+      allowances.push(d);
+      lines.push({ kind: 'ALLOWANCE', code: d.code, label: `${d.label} (${d.payableDays} office day${d.payableDays === 1 ? '' : 's'})`, amount: d.amount });
+    }
   }
+  const foodDays = allowances.find((d) => d.code === 'FOOD')?.payableDays ?? 0;
+  const travelDays = allowances.find((d) => d.code === 'TRAVEL')?.payableDays ?? 0;
 
   if (i.paidOvertimeMinutes > 0) {
     lines.push({ kind: 'ALLOWANCE', code: 'OVERTIME', label: `Overtime (${Math.round(i.paidOvertimeMinutes / 6) / 10}h)`, amount: round2(ratePerMinute * i.paidOvertimeMinutes) });
@@ -129,5 +163,5 @@ export function calcPayslip(i: PayslipInput): PayslipResult {
   }
 
   const net = round2(Math.max(0, gross - deductions));
-  return { earnedBasic, totalAllowances, totalDeductions: deductions, gross, net, lines, loanDeductions, foodDays, travelDays };
+  return { earnedBasic, totalAllowances, totalDeductions: deductions, gross, net, lines, loanDeductions, foodDays, travelDays, allowances };
 }

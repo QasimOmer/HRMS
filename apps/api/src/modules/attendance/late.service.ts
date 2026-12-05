@@ -3,6 +3,7 @@ import {
   PERMISSIONS as P,
   deductionPolicyText,
   fillPlaceholders,
+  formatLetterDate,
   isLateDay,
   lateDeductionAmount,
   lateSettings,
@@ -12,7 +13,8 @@ import { and, asc, desc, eq, gte, inArray, isNull, lte, or, sql, type SQL } from
 import { z } from 'zod';
 import { als, currentUser } from '../../common/context';
 import { badRequest, conflict, forbidden } from '../../common/errors';
-import { addDays, dayOfWeek, eachDay, monthRange } from '../../common/tz';
+import { dayOfWeek, eachDay, monthRange } from '../../common/tz';
+import { ApprovalsService } from '../../core/approvals.service';
 import { AuditService } from '../../core/audit.service';
 import { JobsService } from '../../core/jobs.service';
 import { MailService } from '../../core/mail.service';
@@ -25,12 +27,8 @@ import { AttendanceService } from './attendance.service';
 
 const AUTO_EMAIL_ATTEMPTS = 3;
 const emailOk = (e: string) => z.email().safeParse(e).success;
-const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-export const monthLabel = (period: string) => `${MONTHS[Number(period.slice(5, 7)) - 1]} ${period.slice(0, 4)}`;
-const dateLabel = (d: string) => {
-  const dt = new Date(`${d}T00:00:00Z`);
-  return `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][dt.getUTCDay()]} ${dt.getUTCDate()} ${MONTHS[dt.getUTCMonth()]} ${dt.getUTCFullYear()}`;
-};
+const monthLabel = (period: string) => formatLetterDate(period);
+const dateLabel = (d: string) => `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][new Date(`${d}T00:00:00Z`).getUTCDay()]} ${formatLetterDate(d)}`;
 const hhmm = (d: Date | null, tz: string) => (d ? new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(d) : null);
 
 interface LateDayRow {
@@ -57,6 +55,7 @@ export class LateService implements OnModuleInit {
     private readonly notify: NotificationsService,
     private readonly audit: AuditService,
     private readonly scope: ScopeService,
+    private readonly approvals: ApprovalsService,
   ) {}
 
   onModuleInit() {
@@ -84,7 +83,7 @@ export class LateService implements OnModuleInit {
   }
 
   /** The person's late days in a month, from the attendance records (one per working day at most). */
-  async lateDays(employeeId: string, period: string, s: LateSettings, tz: string): Promise<LateDayRow[]> {
+  async lateDays(employeeId: string, period: string, s: LateSettings): Promise<LateDayRow[]> {
     const { from, to } = monthRange(period);
     const rows = await this.db.tx
       .select({ d: attendanceDays, shiftName: workSchedules.name })
@@ -92,7 +91,6 @@ export class LateService implements OnModuleInit {
       .leftJoin(workSchedules, eq(workSchedules.id, attendanceDays.workScheduleId))
       .where(and(eq(attendanceDays.employeeId, employeeId), gte(attendanceDays.date, from), lte(attendanceDays.date, to)))
       .orderBy(asc(attendanceDays.date));
-    void tz;
     return rows
       .filter((r) => isLateDay(r.d, s.graceMinutes))
       .map((r) => ({ date: r.d.date, lateMinutes: r.d.lateMinutes, checkIn: r.d.checkIn, scheduledStart: r.d.scheduledStart, shiftName: r.shiftName }));
@@ -103,13 +101,13 @@ export class LateService implements OnModuleInit {
     const t = await this.tenant();
     const s = lateSettings(t.settings.lateAttendance);
     if (!s.enabled) return;
-    const days = await this.lateDays(employeeId, period, s, t.timezone);
+    const days = await this.lateDays(employeeId, period, s);
     const lateDates = new Set(days.map((d) => d.date));
 
     // Late days that were corrected, became leave… no longer count: their pending proposals are withdrawn.
     const pending = await tx.select().from(lateDeductions).where(and(eq(lateDeductions.employeeId, employeeId), eq(lateDeductions.period, period), eq(lateDeductions.status, 'PENDING')));
     for (const d of pending.filter((x) => !lateDates.has(x.lateDate))) {
-      await tx.update(lateDeductions).set({ status: 'CANCELLED', decisionNote: 'No longer a late day (attendance corrected, leave or holiday)', decidedAt: new Date() }).where(eq(lateDeductions.id, d.id));
+      await tx.update(lateDeductions).set({ status: 'CANCELLED', currentStep: null, decisionNote: 'No longer a late day (attendance corrected, leave or holiday)', decidedAt: new Date() }).where(eq(lateDeductions.id, d.id));
       await this.audit.log(tx, { tenantId: t.id, action: 'late.deduction_cancelled', actorLabel: 'system', entityType: 'late_deduction', entityId: d.id, metadata: { employeeId, date: d.lateDate } });
     }
     if (days.length < s.warningThreshold) return;
@@ -141,13 +139,15 @@ export class LateService implements OnModuleInit {
           .values({ tenantId: t.id, employeeId, period, lateDate: v.date, lateMinutes: v.lateMinutes, proposedAmount: amount, amount, policy: { type: s.deductionType, value: s.deductionValue, threshold: s.warningThreshold } })
           .onConflictDoNothing()
           .returning({ id: lateDeductions.id });
-        if (row) {
-          proposed++;
-          await this.audit.log(tx, { tenantId: t.id, action: 'late.deduction_proposed', actorLabel: 'system', entityType: 'late_deduction', entityId: row.id, metadata: { employeeId, date: v.date, amount } });
-        } else {
-          // Same day became late again after a cancellation: reopen it for review.
-          await tx.update(lateDeductions).set({ status: 'PENDING', lateMinutes: v.lateMinutes, proposedAmount: amount, amount, decidedAt: null, decisionNote: null }).where(and(eq(lateDeductions.employeeId, employeeId), eq(lateDeductions.lateDate, v.date), eq(lateDeductions.status, 'CANCELLED')));
-        }
+        // Same day became late again after a cancellation: it is reopened for review.
+        const reopened = row ? [] : await tx.update(lateDeductions).set({ status: 'PENDING', lateMinutes: v.lateMinutes, proposedAmount: amount, amount, decidedAt: null, decidedByUserId: null, decisionNote: null }).where(and(eq(lateDeductions.employeeId, employeeId), eq(lateDeductions.lateDate, v.date), eq(lateDeductions.status, 'CANCELLED'))).returning({ id: lateDeductions.id });
+        const id = row?.id ?? reopened[0]?.id;
+        if (!id) continue;
+        // HR approval through the existing workflow (Approvals inbox, approver notifications, decision history).
+        const wf = await this.approvals.submit('LATE_DEDUCTION', id, employeeId, { title: `Late attendance deduction for ${emp.fullName} (${dateLabel(v.date)})`, link: '/late-attendance?tab=deductions&status=PENDING' });
+        await tx.update(lateDeductions).set({ currentStep: wf.currentStep }).where(eq(lateDeductions.id, id));
+        proposed++;
+        await this.audit.log(tx, { tenantId: t.id, action: 'late.deduction_proposed', actorLabel: 'system', entityType: 'late_deduction', entityId: id, metadata: { employeeId, date: v.date, amount } });
       }
     }
     const repeat = s.repeatNotice === 'AUTO' ? await this.createWarning(t, s, emp, period, 'REPEAT', days, null) : null;
@@ -155,8 +155,8 @@ export class LateService implements OnModuleInit {
       await this.notify.notifyPermission(P.ATTENDANCE_LATE_MANAGE, {
         type: 'late.violation',
         title: `Repeated late attendance: ${emp.fullName} (${days.length} late days in ${monthLabel(period)})`,
-        body: proposed ? `${proposed} salary deduction${proposed === 1 ? '' : 's'} awaiting HR approval.` : 'Review the attendance and decide on further notices.',
-        link: `/late-attendance?tab=${proposed ? 'deductions' : 'warnings'}&employeeId=${emp.id}&period=${period}`,
+        body: proposed ? `${proposed} salary deduction${proposed === 1 ? '' : 's'} sent to Approvals.` : 'Review the attendance and decide on further notices.',
+        link: `/late-attendance?tab=warnings&employeeId=${emp.id}&period=${period}`,
       });
     }
   }
@@ -269,7 +269,7 @@ export class LateService implements OnModuleInit {
     if (!emp) throw badRequest('Employee not found', 'NOT_FOUND');
     const [dup] = await tx.select().from(lateWarnings).where(eq(lateWarnings.requestKey, input.requestKey));
     if (dup) return dup; // the same request sent twice
-    const days = await this.lateDays(emp.id, input.period, s, t.timezone);
+    const days = await this.lateDays(emp.id, input.period, s);
     const row = await this.createWarning(t, s, emp, input.period, 'NOTICE', days, input);
     if (row) return row;
     // The same request arrived twice at the same moment: return the notice the other request created.
@@ -302,23 +302,25 @@ export class LateService implements OnModuleInit {
     return w;
   }
 
+  /**
+   * HR decides a proposed deduction through the approval workflow (LATE_DEDUCTION: HR step), which checks the
+   * approver's permission, records the decision and notifies the employee. Nobody decides on their own salary, and
+   * the amount can only be lowered.
+   */
   async decide(id: string, input: { approve: boolean; amount?: number; note?: string }) {
     const tx = this.db.tx;
     const u = currentUser();
     await tx.execute(sql`select id from late_deductions where id = ${id} for update`);
     const [d] = await tx.select().from(lateDeductions).where(eq(lateDeductions.id, id));
     if (!d) throw badRequest('Deduction not found', 'NOT_FOUND');
-    if (d.status !== 'PENDING') throw badRequest('This deduction has already been decided', 'ALREADY_DECIDED');
     if (d.employeeId === u.employeeId) throw forbidden('You cannot decide a deduction on your own salary');
-    if (input.approve && input.amount !== undefined && input.amount > d.proposedAmount * 3 + 1) throw badRequest('The amount is far above the policy amount', 'AMOUNT_TOO_HIGH');
+    if (input.approve && input.amount !== undefined && input.amount > d.proposedAmount) throw badRequest('The amount can only be lowered from the policy amount', 'AMOUNT_TOO_HIGH');
+    const wf = await this.approvals.decide('LATE_DEDUCTION', { id, status: d.status === 'PENDING' ? 'PENDING' : 'APPROVED', currentStep: d.currentStep, employeeId: d.employeeId }, input.approve, input.note, { title: `Late attendance deduction for ${dateLabel(d.lateDate)}`, link: '/attendance' });
     const [row] = await tx
       .update(lateDeductions)
-      .set({ status: input.approve ? 'APPROVED' : 'REJECTED', amount: input.approve && input.amount !== undefined ? input.amount : d.amount, decidedByUserId: u.userId, decidedAt: new Date(), decisionNote: input.note ?? null })
-      .where(and(eq(lateDeductions.id, id), eq(lateDeductions.status, 'PENDING')))
+      .set({ status: wf.status === 'APPROVED' ? 'APPROVED' : wf.status === 'REJECTED' ? 'REJECTED' : 'PENDING', currentStep: wf.final ? null : wf.currentStep, amount: input.approve && input.amount !== undefined ? input.amount : d.amount, decidedByUserId: u.userId, decidedAt: new Date(), decisionNote: input.note ?? null })
+      .where(eq(lateDeductions.id, id))
       .returning();
-    if (input.approve) {
-      await this.notify.notifyEmployees([d.employeeId], { type: 'late.deduction', title: `Late attendance deduction approved for ${dateLabel(d.lateDate)}`, body: 'It will appear on your next salary slip.', link: '/attendance' });
-    }
     return row;
   }
 
@@ -506,7 +508,7 @@ export class LateService implements OnModuleInit {
     const employeeId = this.scope.requireEmployee();
     const t = await this.tenant();
     const s = lateSettings(t.settings.lateAttendance);
-    const days = await this.lateDays(employeeId, period, s, t.timezone);
+    const days = await this.lateDays(employeeId, period, s);
     const warns = await this.db.tx
       .select({ id: lateWarnings.id, kind: lateWarnings.kind, period: lateWarnings.period, lateDays: lateWarnings.lateDays, subject: lateWarnings.emailSubject, createdAt: lateWarnings.createdAt })
       .from(lateWarnings)

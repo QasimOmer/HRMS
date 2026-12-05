@@ -31,7 +31,7 @@ export default function PlatformLoginPage() {
       <p className="mt-1 text-sm text-muted-foreground">For Super Admins who run the platform. Company staff sign in at the regular login page.</p>
       <Card className="mt-6">
         <CardBody>
-          <form onSubmit={onSubmit} className="space-y-4" noValidate>
+          <form method="post" onSubmit={onSubmit} className="space-y-4" noValidate>
             {error && <div role="alert" className="rounded-md border border-danger/30 bg-danger-soft px-3 py-2 text-sm text-danger">{error}</div>}
             {signedIn && <div role="status" className="rounded-md border border-green-600/30 bg-green-600/10 px-3 py-2 text-sm text-green-700 dark:text-green-400">Signed in. Opening the dashboard…</div>}
             <Field label="Email" error={fieldError(form, 'email')}>{(a) => <Input {...a} type="email" autoComplete="username" {...form.register('email')} />}</Field>

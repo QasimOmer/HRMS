@@ -13,8 +13,19 @@ import {
   SURVEY_QUESTION_TYPES,
 } from '../enums';
 import { currencyCode, money, optionalText, period, timeZone, trimmed, uuid } from './common';
+import { isSafeHttpUrl } from './profile';
+import { companyWebsiteSchema } from './finance';
 
 /* ---------- E. Performance ---------- */
+/** KPI evidence link: optional; "docs.google.com/…" gets https:// added; anything but http(s) is refused. */
+export const kpiEvidenceUrl = z
+  .string()
+  .trim()
+  .max(2000, 'Keep the link to 2000 characters or fewer')
+  .optional()
+  .transform((v) => (!v ? undefined : /^[a-z][a-z0-9+.-]*:/i.test(v) ? v : `https://${v}`))
+  .refine((v) => v === undefined || isSafeHttpUrl(v), 'Enter a web link starting with http:// or https://');
+
 export const kpiTargetSchema = z.object({
   employeeId: uuid,
   period,
@@ -31,6 +42,8 @@ export const kpiSubmissionSchema = z.object({
   metric: trimmed(2, 80),
   achievedValue: z.coerce.number().min(0),
   notes: optionalText(2000),
+  /** Optional link to the evidence (Google Sheets, Excel online, a report…). Only http/https links are accepted. */
+  evidenceUrl: kpiEvidenceUrl,
 });
 
 export const kpiDecisionSchema = z.object({
@@ -162,5 +175,7 @@ export const tenantSettingsSchema = z.object({
   birthdayPostBody: trimmed(3, 1000).optional(),
   /** Employee ID card template. */
   idCard: idCardTemplateSchema.optional(),
+  /** Official company website, printed as a link on salary slips. */
+  companyWebsite: companyWebsiteSchema.optional(),
 });
 export type TenantSettingsInput = z.infer<typeof tenantSettingsSchema>;

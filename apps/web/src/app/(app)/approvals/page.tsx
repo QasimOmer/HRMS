@@ -31,7 +31,7 @@ export default function ApprovalsPage() {
     const items = data ?? [];
     const n = (...w: string[]) => items.filter((i) => w.includes(i.workflow)).length;
     const oldest = items.reduce<string | null>((a, i) => (!a || i.createdAt < a ? i.createdAt : a), null);
-    return { total: items.length, leave: n('LEAVE', 'WORK_FROM_HOME'), attendance: n('ATTENDANCE_CORRECTION', 'OVERTIME', 'COMPENSATION'), other: items.length - n('LEAVE', 'WORK_FROM_HOME', 'ATTENDANCE_CORRECTION', 'OVERTIME', 'COMPENSATION'), oldest };
+    return { total: items.length, leave: n('LEAVE', 'WORK_FROM_HOME'), attendance: n('ATTENDANCE_CORRECTION', 'OVERTIME', 'COMPENSATION', 'LATE_DEDUCTION'), other: items.length - n('LEAVE', 'WORK_FROM_HOME', 'ATTENDANCE_CORRECTION', 'OVERTIME', 'COMPENSATION', 'LATE_DEDUCTION'), oldest };
   }, [data]);
 
   const leaveApprover = can(P.LEAVE_APPROVE_HR) || (isTeamLead && can(P.LEAVE_APPROVE_TL));
@@ -39,6 +39,7 @@ export default function ApprovalsPage() {
     ...(leaveApprover && hasModule('LEAVE') ? [{ href: '/leave?tab=approvals', label: 'Leave & work from home', description: 'Requests and cancellations', icon: CalendarRange }] : []),
     ...(hasModule('ATTENDANCE') && (can(P.ATTENDANCE_CORRECTION_APPROVE_HR) || isTeamLead) ? [{ href: '/attendance/corrections', label: 'Attendance corrections', icon: Clock }] : []),
     ...(hasModule('ATTENDANCE') && (can(P.COMPENSATION_APPROVE_HR) || isTeamLead) ? [{ href: '/overtime', label: 'Overtime & compensation', icon: Timer }] : []),
+    ...(hasModule('ATTENDANCE') && can(P.ATTENDANCE_LATE_DEDUCTIONS) ? [{ href: '/late-attendance?tab=deductions&status=PENDING', label: 'Late attendance deductions', icon: Clock }] : []),
     ...(hasModule('PERFORMANCE') && (can(P.KPI_APPROVE_HR) || isTeamLead) ? [{ href: '/kpi', label: 'KPI submissions', icon: Target }] : []),
     ...(hasModule('PAYROLL') && (can(P.PAYROLL_APPROVE_HR) || can(P.PAYROLL_APPROVE_OPS)) ? [{ href: '/payroll', label: 'Payroll runs', icon: Banknote }] : []),
   ];

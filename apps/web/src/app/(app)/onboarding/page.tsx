@@ -7,6 +7,7 @@ import { toast } from 'sonner';
 import { useQueryClient } from '@tanstack/react-query';
 import type { Doc } from '@/components/employee-panels';
 import { DocUploadCard } from '@/components/onboarding-docs';
+import { RecordsPanel, useProfileRecords } from '@/components/profile-records';
 import { Button } from '@/components/ui/button';
 import { Badge, Card, CardBody, CardHeader, PageHeader } from '@/components/ui/display';
 import { Field, FormGrid, Input, Select, CnicInput, IntlPhoneInput } from '@/components/ui/form';
@@ -16,7 +17,8 @@ import { useApi } from '@/lib/hooks';
 import type { EmployeeDetail } from '../profile/page';
 import { todayLocal } from '@/lib/format';
 
-const OPTIONAL_DOCS: DocCategory[] = ['EDUCATION', 'OTHER_ONBOARDING'];
+// Education certificates are attached to each education entry (step 3), so only other documents are listed here.
+const OPTIONAL_DOCS: DocCategory[] = ['OTHER_ONBOARDING'];
 
 type DetailKey = 'cnic' | 'fatherName' | 'fatherCnic' | 'dateOfBirth' | 'bloodGroup' | 'contactNo' | 'emergencyContact';
 const REQUIRED_DETAILS: DetailKey[] = ['cnic', 'emergencyContact'];
@@ -31,6 +33,8 @@ export default function OnboardingPage() {
   const docsKey = id ? `/employees/${id}/documents` : null;
   const { data: docs } = useApi<Doc[]>(docsKey);
   const { data: emp } = useApi<EmployeeDetail>(id ? '/me/profile' : null);
+  const { data: records } = useProfileRecords(id ?? '');
+  const educationDone = (records?.education.length ?? 0) > 0;
   const [v, setV] = useState<Record<DetailKey, string>>({ cnic: '', fatherName: '', fatherCnic: '', dateOfBirth: '', bloodGroup: '', contactNo: '', emergencyContact: '' });
   const [finishing, setFinishing] = useState(false);
 
@@ -47,7 +51,7 @@ export default function OnboardingPage() {
   const missingCount = DETAIL_KEYS.filter((k) => missing(k)).length;
   const phoneErr = { contactNo: phoneProblem(v.contactNo), emergencyContact: phoneProblem(v.emergencyContact) };
   const detailsReady = REQUIRED_DETAILS.every((k) => v[k].trim()) && !phoneErr.contactNo && !phoneErr.emergencyContact;
-  const ready = REQUIRED_ONBOARDING_DOCS.every((c) => have.has(c)) && detailsReady;
+  const ready = REQUIRED_ONBOARDING_DOCS.every((c) => have.has(c)) && detailsReady && educationDone;
   const set = (k: DetailKey) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setV((x) => ({ ...x, [k]: e.target.value }));
 
   const label = (text: string, k: DetailKey) => (
@@ -130,8 +134,14 @@ export default function OnboardingPage() {
         </CardBody>
       </Card>
 
+      <div className="mb-6">
+        <p className="mb-2 text-sm font-semibold">3. Education <Badge tone={educationDone ? 'success' : 'danger'}>{educationDone ? 'Submitted' : 'Required'}</Badge></p>
+        <p className="mb-3 text-sm text-muted-foreground">Enter your highest or latest qualification first. Use “Add More Education Details” for other qualifications, and attach one certificate to each entry. Every field marked required must be filled in for every entry you add; removing an entry removes its requirements.</p>
+        {id && <RecordsPanel kind="education" employeeId={id} self hr={false} />}
+      </div>
+
       <Card className="mb-6">
-        <CardHeader title="3. Additional documents (optional)" description="Education certificates or anything else HR asked for. You can skip this and upload later through HR." />
+        <CardHeader title="4. Additional documents (optional)" description="Anything else HR asked for. You can skip this and upload later through HR." />
         <CardBody className="space-y-4">
           {OPTIONAL_DOCS.map((c) => (
             <DocUploadCard key={c} category={c} multiple={c === 'OTHER_ONBOARDING'} uploaded={docs?.find((d) => d.category === c && !d.missing)} uploads={docs?.filter((d) => d.category === c && !d.missing)} onUploaded={() => qc.invalidateQueries({ queryKey: [docsKey] })} />
@@ -144,7 +154,8 @@ export default function OnboardingPage() {
           <p className="text-sm text-muted-foreground">
             {docsDone < REQUIRED_ONBOARDING_DOCS.length ? `Upload ${REQUIRED_ONBOARDING_DOCS.length - docsDone} more required document${REQUIRED_ONBOARDING_DOCS.length - docsDone === 1 ? '' : 's'}` : ''}
             {docsDone < REQUIRED_ONBOARDING_DOCS.length && !detailsReady ? ' and ' : ''}
-            {!detailsReady ? (phoneErr.contactNo || phoneErr.emergencyContact ? 'fix the phone numbers marked in red' : 'fill in your CNIC and emergency contact') : ''} to continue.
+            {!detailsReady ? (phoneErr.contactNo || phoneErr.emergencyContact ? 'fix the phone numbers marked in red' : 'fill in your CNIC and emergency contact') : ''}
+            {!educationDone ? `${docsDone < REQUIRED_ONBOARDING_DOCS.length || !detailsReady ? ' and ' : ''}submit your highest education` : ''} to continue.
           </p>
         )}
         <Button size="lg" onClick={finish} loading={finishing} disabled={!ready}>Complete onboarding</Button>

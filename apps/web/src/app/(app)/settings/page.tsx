@@ -20,10 +20,14 @@ import { Combobox } from '@/components/ui/combobox';
 import { currencyOptions, timeZoneOptions } from '@/lib/locale-options';
 import { DeleteButton } from '@/components/delete-button';
 import { IdCard } from '@/components/id-card';
+import { PayslipSettingsPanel } from '@/components/payslip-settings';
+import { AllowancesPanel } from '@/components/allowances-settings';
+import { LetterDesignPanel } from '@/components/letter-design-settings';
+import { LateSettingsPanel } from '@/components/late-settings';
 import { todayLocal } from '@/lib/format';
 
-interface S { name: string; slug: string; timezone: string; currency: string; settings: { directoryShowJoinDate: boolean; directoryShowPhone?: boolean; sessionIdleMinutes?: number; medicalAnnualLimit: number; overtimeThresholdMinutes: number; payrollWorkingHoursBased: boolean; birthdayPostTitle?: string; birthdayPostBody?: string; idCard?: Partial<IdCardTemplate> } }
-interface WS { id: string; name: string; startTime: string; endTime: string; breakMinutes: number; workingDays: number[]; isDefault: boolean }
+interface S { name: string; slug: string; timezone: string; currency: string; settings: { companyWebsite?: string; directoryShowJoinDate: boolean; directoryShowPhone?: boolean; sessionIdleMinutes?: number; medicalAnnualLimit: number; overtimeThresholdMinutes: number; payrollWorkingHoursBased: boolean; birthdayPostTitle?: string; birthdayPostBody?: string; idCard?: Partial<IdCardTemplate> } }
+interface WS { id: string; name: string; startTime: string; endTime: string; breakMinutes: number; workingDays: number[]; isDefault: boolean; isActive: boolean }
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 /** Company logo shown in everyone's sidebar. */
@@ -97,6 +101,9 @@ function Company() {
             <Field label="Time zone" hint="Used for attendance, late minutes and payroll dates">{(a) => <Combobox {...a} value={v.timezone} onChange={(tz) => setV({ ...v, timezone: tz })} options={timeZoneOptions()} searchPlaceholder="Search city, region or UTC offset…" />}</Field>
             <Field label="Currency">{(a) => <Combobox {...a} value={v.currency} onChange={(c) => setV({ ...v, currency: c })} options={currencyOptions()} renderValue={(o) => o.value} searchPlaceholder="Search currency…" />}</Field>
           </FormGrid>
+        )}
+        {full && (
+          <Field label="Company website" hint="Printed as a clickable link on every salary slip PDF generated from now on. Leave empty for none.">{(a) => <Input {...a} type="url" inputMode="url" maxLength={300} placeholder="https://www.example.com" value={v.settings.companyWebsite ?? ''} onChange={(e) => set({ companyWebsite: e.target.value })} />}</Field>
         )}
         {full && (
           <FormGrid>
@@ -240,23 +247,23 @@ function Schedules() {
   const [edit, setEdit] = useState<{ open: boolean; ws?: WS }>({ open: false });
   const form = useZodForm(workScheduleSchema);
   useEffect(() => {
-    if (edit.open) form.reset(edit.ws ? { ...edit.ws, startTime: edit.ws.startTime.slice(0, 5), endTime: edit.ws.endTime.slice(0, 5) } : { name: '', startTime: '09:00', endTime: '18:00', breakMinutes: 60, workingDays: [1, 2, 3, 4, 5], isDefault: false });
+    if (edit.open) form.reset(edit.ws ? { ...edit.ws, startTime: edit.ws.startTime.slice(0, 5), endTime: edit.ws.endTime.slice(0, 5) } : { name: '', startTime: '09:00', endTime: '18:00', breakMinutes: 60, workingDays: [1, 2, 3, 4, 5], isDefault: false, isActive: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [edit]);
   const days = (form.watch('workingDays') as number[] | undefined) ?? [];
-  const save = useAction('post', '/work-schedules', { invalidate: ['/work-schedules'], success: 'Schedule saved', onSuccess: () => setEdit({ open: false }) });
-  const update = useAction('put', () => `/work-schedules/${edit.ws!.id}`, { invalidate: ['/work-schedules'], success: 'Schedule saved', onSuccess: () => setEdit({ open: false }) });
+  const save = useAction('post', '/work-schedules', { invalidate: ['/work-schedules'], success: 'Shift saved', onSuccess: () => setEdit({ open: false }) });
+  const update = useAction('put', () => `/work-schedules/${edit.ws!.id}`, { invalidate: ['/work-schedules'], success: 'Shift saved', onSuccess: () => setEdit({ open: false }) });
   const num = { valueAsNumber: true };
   return (
     <Card>
-      <CardHeader title="Working timelines" description="Used for lateness, overtime, leave day counts and payroll hours." action={<Button size="sm" onClick={() => setEdit({ open: true })}><Plus className="h-3.5 w-3.5" /> Add schedule</Button>} />
+      <CardHeader title="Shifts & working timelines" description="Company shifts, assigned to employees in Employees → Shift. Used for lateness, overtime, leave day counts and payroll hours." action={<Button size="sm" onClick={() => setEdit({ open: true })}><Plus className="h-3.5 w-3.5" /> Add shift</Button>} />
       <DataTable loading={isLoading} rows={data} rowKey={(w) => w.id} onRowClick={(w) => setEdit({ open: true, ws: w })} columns={[
-        { key: 'n', header: 'Name', cell: (w) => <span className="font-medium">{w.name} {w.isDefault && <Badge tone="primary">default</Badge>}</span> },
+        { key: 'n', header: 'Name', cell: (w) => <span className="font-medium">{w.name} {w.isDefault && <Badge tone="primary">default</Badge>} {!w.isActive && <Badge>inactive</Badge>}</span> },
         { key: 't', header: 'Hours', cell: (w) => `${w.startTime.slice(0, 5)} – ${w.endTime.slice(0, 5)}` },
         { key: 'b', header: 'Break', cell: (w) => `${w.breakMinutes} min` },
         { key: 'd', header: 'Days', hideOnMobile: true, cell: (w) => w.workingDays.map((d) => DAYS[d]).join(', ') },
       ]} />
-      <Dialog open={edit.open} onOpenChange={(o) => setEdit({ open: o, ws: edit.ws })} title={edit.ws ? 'Edit schedule' : 'New schedule'}
+      <Dialog open={edit.open} onOpenChange={(o) => setEdit({ open: o, ws: edit.ws })} title={edit.ws ? 'Edit shift' : 'New shift'}
         footer={<>{edit.ws && !edit.ws.isDefault && <span className="mr-auto"><DeleteButton path={`/work-schedules/${edit.ws.id}`} what={`the "${edit.ws.name}" schedule`} invalidate={['/work-schedules']} onDeleted={() => setEdit({ open: false })} /></span>}<Button variant="outline" onClick={() => setEdit({ open: false })}>Cancel</Button><Button loading={save.isPending || update.isPending} onClick={form.handleSubmit((v) => (edit.ws ? update.mutate(v) : save.mutate(v)))}>Save</Button></>}>
         <div className="space-y-4">
           <Field label="Name" required error={fieldError(form, 'name')}>{(a) => <Input {...a} {...form.register('name')} />}</Field>
@@ -270,6 +277,8 @@ function Schedules() {
             <div className="flex flex-wrap gap-3">{DAYS.map((d, i) => <Checkbox key={d} label={d} checked={days.includes(i)} onChange={() => form.setValue('workingDays', (days.includes(i) ? days.filter((x) => x !== i) : [...days, i].sort()) as never)} />)}</div>
           </fieldset>
           <Checkbox label="Default for everyone without a specific schedule" {...form.register('isDefault')} />
+          <Checkbox label="Active (can be assigned to employees)" {...form.register('isActive')} />
+          {fieldError(form, 'isActive') && <p className="text-xs text-destructive">{fieldError(form, 'isActive')}</p>}
         </div>
       </Dialog>
     </Card>
@@ -287,6 +296,10 @@ export default function SettingsPage() {
         { value: 'company', label: 'Company', hidden: !can(P.TENANT_SETTINGS, P.DIRECTORY_SETTINGS), content: <div className="space-y-6">{can(P.TENANT_SETTINGS) && <CompanyLogoCard />}<Company /></div> },
         { value: 'schedules', label: 'Working hours', hidden: !can(P.ATTENDANCE_MANAGE), content: <Schedules /> },
         { value: 'id-card', label: 'ID card', hidden: !can(P.TENANT_SETTINGS), content: <IdCardSettings /> },
+        { value: 'allowances', label: 'Allowances', hidden: !can(P.FOOD_ALLOWANCE_MANAGE) || !hasModule('PAYROLL'), content: <AllowancesPanel /> },
+        { value: 'late', label: 'Late attendance', hidden: !can(P.TENANT_SETTINGS, P.ATTENDANCE_LATE_MANAGE, P.ATTENDANCE_LATE_DEDUCTIONS) || !hasModule('ATTENDANCE'), content: <LateSettingsPanel /> },
+        { value: 'hr-letters', label: 'HR letters', hidden: !can(P.TENANT_SETTINGS, P.LETTERS_TEMPLATES_MANAGE) || !hasModule('HR_LETTERS'), content: <LetterDesignPanel /> },
+        { value: 'salary-slip', label: 'Salary slip', hidden: !can(P.TENANT_SETTINGS, P.PAYROLL_PROCESS) || !hasModule('PAYROLL'), content: <PayslipSettingsPanel /> },
         { value: 'community', label: 'Community', hidden: !can(P.TENANT_SETTINGS) || !hasModule('COMMUNITY'), content: <BirthdayTemplate /> },
       ]} />
     </>

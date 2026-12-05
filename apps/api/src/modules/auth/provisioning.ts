@@ -3,7 +3,6 @@ import { eq, sql } from 'drizzle-orm';
 import type { Tx } from '../../db/db.service';
 import {
   departments,
-  foodAllowanceRules,
   guidelineVersions,
   leaveTypes,
   levels,
@@ -69,10 +68,7 @@ export async function provisionTenant(tx: Tx, tenantId: string, createdByUserId?
     );
   }
 
-  const sales = deptRows.find((d) => d.code === 'SALES');
-  if (sales) {
-    await tx.insert(foodAllowanceRules).values({ tenantId, departmentId: sales.id, dailyAmount: 300, minWorkedMinutes: 480 });
-  }
+  // Food, travel and medical allowances start switched off; HR sets them up under Payroll → Allowances.
 
   await tx.insert(leaveTypes).values([
     { tenantId, code: 'CASUAL', name: 'Casual leave', annualAllowance: 14, color: '#1e3a8a' },

@@ -2,7 +2,7 @@
 
 import { COMMUNITY_POSTING_MODES, PERMISSIONS as P } from '@hrms/shared';
 import { Heart, Megaphone, MessageCircle, ScrollText, Settings2, Trash2 } from 'lucide-react';
-import Link from 'next/link';
+import Link from '@/components/ui/link';
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Avatar, Badge, Card, CardBody, EmptyState, ErrorState, LoadingRows, PageHeader } from '@/components/ui/display';

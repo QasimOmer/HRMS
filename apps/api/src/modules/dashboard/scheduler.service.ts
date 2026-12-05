@@ -10,6 +10,7 @@ import { departments, employees, posts, tenants, users } from '../../db/schema';
 import { DEFAULT_BIRTHDAY_BODY, DEFAULT_BIRTHDAY_TITLE, renderBirthdayTemplate } from '@hrms/shared';
 import { AttendanceService } from '../attendance/attendance.service';
 import { EmployeesService } from '../employees/employees.service';
+import { PayslipDeliveryService } from '../payroll/payslip-delivery.service';
 
 /**
  * Enqueues one "daily" job per tenant per local day (dedupe key makes it safe across instances):
@@ -29,6 +30,7 @@ export class SchedulerService implements OnApplicationBootstrap, OnModuleDestroy
     private readonly employeesSvc: EmployeesService,
     private readonly notify: NotificationsService,
     private readonly audit: AuditService,
+    private readonly payslips: PayslipDeliveryService,
   ) {}
 
   onApplicationBootstrap() {
@@ -44,10 +46,12 @@ export class SchedulerService implements OnApplicationBootstrap, OnModuleDestroy
 
   async tick() {
     try {
-      const all = await this.db.root.select({ id: tenants.id, tz: tenants.timezone }).from(tenants).where(eq(tenants.status, 'ACTIVE'));
+      const all = await this.db.root.select({ id: tenants.id, tz: tenants.timezone, modules: tenants.modules, settings: tenants.settings }).from(tenants).where(eq(tenants.status, 'ACTIVE'));
       for (const t of all) {
         const date = todayIn(t.tz);
         await this.jobs.enqueue('daily', { tenantId: t.id, date }, { dedupeKey: `daily:${t.id}:${date}` });
+        // D1: monthly salary slips on the configured date and time (company time zone).
+        await this.payslips.enqueueDue({ id: t.id, timezone: t.tz, modules: t.modules, settings: t.settings }).catch((e) => this.logger.error(`Salary slip scheduling failed for ${t.id}: ${(e as Error).message}`));
       }
     } catch (err) {
       this.logger.error(`Scheduler tick failed: ${(err as Error).message}`);

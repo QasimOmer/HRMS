@@ -2,7 +2,7 @@
 
 import { PERMISSIONS as P, SURVEY_KINDS, SURVEY_QUESTION_TYPES } from '@hrms/shared';
 import { BarChart3, Plus, Trash2, Vote } from 'lucide-react';
-import Link from 'next/link';
+import Link from '@/components/ui/link';
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { useQueryClient } from '@tanstack/react-query';

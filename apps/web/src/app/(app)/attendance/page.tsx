@@ -1,6 +1,7 @@
 'use client';
 
 import { PERMISSIONS as P, attendanceCorrectionSchema } from '@hrms/shared';
+import { MyLateAttendance } from '@/components/late-mine';
 import { Copy, Cpu, FileUp, Home, Pencil, Plus } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
@@ -38,7 +39,7 @@ function CorrectionDialog({ open, onOpenChange, defaultDate }: { open: boolean; 
         <Field label="Date" required error={fieldError(form, 'date')}>{(a) => <Input {...a} type="date" max={todayLocal()} {...form.register('date')} />}</Field>
         <FormGrid>
           <Field label="Correct check-in" error={fieldError(form, 'checkIn')}>{(a) => <Input {...a} type="time" {...form.register('checkIn', empty)} />}</Field>
-          <Field label="Correct check-out" error={fieldError(form, 'checkOut')}>{(a) => <Input {...a} type="time" {...form.register('checkOut', empty)} />}</Field>
+          <Field label="Correct check-out" hint="After midnight? Enter it as is, e.g. 00:30: it counts for the shift that started this day" error={fieldError(form, 'checkOut')}>{(a) => <Input {...a} type="time" {...form.register('checkOut', empty)} />}</Field>
         </FormGrid>
         <Field label="Reason" required error={fieldError(form, 'reason')}>{(a) => <Textarea {...a} rows={3} {...form.register('reason')} />}</Field>
       </div>
@@ -68,7 +69,7 @@ function DirectCorrectionDialog({ open, onOpenChange, employeeId, date: defaultD
         <FormGrid cols={3}>
           <Field label="Date" required>{(a) => <Input {...a} type="date" max={todayLocal()} value={v.date} onChange={(e) => setV({ ...v, date: e.target.value })} />}</Field>
           <Field label="Check-in">{(a) => <Input {...a} type="time" value={v.checkIn} onChange={(e) => setV({ ...v, checkIn: e.target.value })} />}</Field>
-          <Field label="Check-out">{(a) => <Input {...a} type="time" value={v.checkOut} onChange={(e) => setV({ ...v, checkOut: e.target.value })} />}</Field>
+          <Field label="Check-out" hint="After midnight? Enter it as is (e.g. 00:30)">{(a) => <Input {...a} type="time" value={v.checkOut} onChange={(e) => setV({ ...v, checkOut: e.target.value })} />}</Field>
         </FormGrid>
         <Field label="Reason" required hint="e.g. Device was offline, confirmed with Team Lead">{(a) => <Textarea {...a} rows={2} value={v.note} onChange={(e) => setV({ ...v, note: e.target.value })} />}</Field>
       </div>
@@ -467,7 +468,7 @@ export default function AttendancePage() {
         </Card>
       )}
       <Tabs tabs={[
-        { value: 'me', label: 'My attendance', hidden: !me?.employee, content: <MyAttendance /> },
+        { value: 'me', label: 'My attendance', hidden: !me?.employee, content: <div className="space-y-6"><MyLateAttendance /><MyAttendance /></div> },
         { value: 'reports', label: 'Reports', hidden: !can(P.ATTENDANCE_READ_ALL, P.ATTENDANCE_READ_TEAM), content: <Reports /> },
         { value: 'corrections', label: 'Correction approvals', hidden: !can(P.ATTENDANCE_CORRECTION_APPROVE_TL, P.ATTENDANCE_CORRECTION_APPROVE_HR), content: <Approvals /> },
         { value: 'admin', label: 'Devices & import', hidden: !can(P.ATTENDANCE_MANAGE), content: <Admin /> },

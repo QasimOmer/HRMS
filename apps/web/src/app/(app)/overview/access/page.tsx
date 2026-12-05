@@ -2,7 +2,7 @@
 
 import { PERMISSIONS as P, auditActionLabel } from '@hrms/shared';
 import { History, KeyRound, Lock, MailQuestion, ShieldAlert, ShieldCheck, UserCheck, Users } from 'lucide-react';
-import Link from 'next/link';
+import Link from '@/components/ui/link';
 import { QuickActions, type QuickAction } from '@/components/overview';
 import { BarList, Card, CardBody, CardHeader, EmptyState, ErrorState, PageHeader, Skeleton, Stat } from '@/components/ui/display';
 import { useAuth } from '@/lib/auth';

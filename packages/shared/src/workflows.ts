@@ -56,6 +56,10 @@ export const WORKFLOWS = {
   LOAN_REQUEST: [
     { key: 'HR', label: 'HR', permission: PERMISSIONS.LOANS_MANAGE },
   ],
+  /** Salary deduction proposed for repeated late attendance: HR approves before payroll uses it. */
+  LATE_DEDUCTION: [
+    { key: 'HR', label: 'HR', permission: PERMISSIONS.ATTENDANCE_LATE_DEDUCTIONS },
+  ],
 } as const satisfies Record<string, readonly WorkflowStep[]>;
 
 export type WorkflowType = keyof typeof WORKFLOWS;

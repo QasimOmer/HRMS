@@ -1,8 +1,11 @@
 'use client';
 
 import {
+  EDUCATION_STATUS_LABELS,
   EMPLOYMENT_TYPES,
   EMPLOYMENT_TYPE_LABELS,
+  RECORD_FILE_MAX_MB,
+  RECORD_FILE_TYPES,
   PROFILE_RECORD_SCHEMAS,
   QUALIFICATION_LABELS,
   QUALIFICATION_LEVELS,
@@ -50,7 +53,7 @@ export interface ProfileRecords {
 
 /* ---------------- Field definitions ---------------- */
 
-type FieldType = 'text' | 'textarea' | 'date' | 'select' | 'checkbox' | 'phone' | 'email' | 'number' | 'url' | 'file';
+type FieldType = 'text' | 'textarea' | 'date' | 'select' | 'checkbox' | 'status' | 'phone' | 'email' | 'number' | 'url' | 'file';
 interface FieldDef {
   key: string;
   label: string;
@@ -83,10 +86,10 @@ const FIELDS: Record<ProfileRecordKind, FieldDef[]> = {
     { key: 'institution', label: 'Institution', type: 'text', required: true },
     { key: 'board', label: 'Board / university', type: 'text' },
     { key: 'grade', label: 'Grade / CGPA', type: 'text' },
+    { key: 'currentlyStudying', label: 'Education status', type: 'status', required: true },
     { key: 'startDate', label: 'Start date', type: 'date', required: true },
-    { key: 'completionDate', label: 'Completion date', type: 'date', disabledBy: 'currentlyStudying' },
-    { key: 'currentlyStudying', label: 'Currently studying', type: 'checkbox', wide: true },
-    { key: 'fileId', label: 'Degree / transcript', type: 'file', wide: true },
+    { key: 'completionDate', label: 'Completion date', type: 'date', required: true, disabledBy: 'currentlyStudying', hint: 'Not needed while in progress' },
+    { key: 'fileId', label: 'Certificate / degree / transcript', type: 'file', wide: true },
   ],
   certifications: [
     { key: 'name', label: 'Certification name', type: 'text', required: true },
@@ -117,9 +120,9 @@ const META: Record<ProfileRecordKind, { title: string; icon: typeof Briefcase; a
   references: { title: 'References', icon: UserRoundCheck, addMore: 'Add More References', empty: 'No references yet.', description: 'Optional: people who can vouch for the work. Contact details are visible to HR only.', fileLabel: 'Document' },
 };
 
-const FILE_TYPES = ['application/pdf', 'image/png', 'image/jpeg', 'image/webp'];
+const FILE_TYPES: readonly string[] = RECORD_FILE_TYPES;
 
-type Draft = Record<string, unknown> & { _key: string; _fileName?: string; _fileType?: string; _fileSize?: number };
+type Draft = Record<string, unknown> & { _key: string; _fileName?: string; _fileType?: string; _fileSize?: number; _savedFileId?: string | null };
 const blank = (kind: ProfileRecordKind): Draft => ({ _key: Math.random().toString(36).slice(2), ...(kind === 'education' ? { currentlyStudying: false } : {}) });
 
 /** Form values → API body: empty strings dropped, numbers converted, helper keys removed. */
@@ -127,6 +130,11 @@ function toBody(kind: ProfileRecordKind, d: Draft) {
   const out: Record<string, unknown> = {};
   for (const f of FIELDS[kind]) {
     const v = d[f.key];
+    // A saved entry whose document was removed in the form: send null so the server removes it (omitted = keep it).
+    if (f.type === 'file' && v === null && d._savedFileId) {
+      out[f.key] = null;
+      continue;
+    }
     if (v === '' || v === undefined || v === null) continue;
     if (f.disabledBy && d[f.disabledBy]) continue;
     out[f.key] = f.type === 'number' ? Number(v) : v;
@@ -152,7 +160,7 @@ function RecordForm({ kind, employeeId, value, onChange, errors }: { kind: Profi
   const set = (k: string, v: unknown) => onChange({ ...value, [k]: v });
   const upload = async (f: File) => {
     if (!FILE_TYPES.includes(f.type)) return toast.error('Attach a PDF, PNG, JPG or WebP file');
-    if (f.size > 10 * 1024 * 1024) return toast.error('The file is larger than 10 MB');
+    if (f.size > RECORD_FILE_MAX_MB * 1024 * 1024) return toast.error(`The file is larger than ${RECORD_FILE_MAX_MB} MB`);
     setUploading(true);
     try {
       const fd = new FormData();
@@ -172,9 +180,21 @@ function RecordForm({ kind, employeeId, value, onChange, errors }: { kind: Profi
         const disabled = !!(f.disabledBy && value[f.disabledBy]);
         const wrap = (node: ReactNode) => <div key={f.key} className={f.wide ? 'sm:col-span-2' : undefined}>{node}</div>;
         if (f.type === 'checkbox') return wrap(<Checkbox label={f.label} checked={!!value[f.key]} onChange={(e) => set(f.key, e.target.checked)} />);
+        if (f.type === 'status') {
+          return wrap(
+            <Field label={f.label} required={f.required} error={errors[f.key]}>
+              {(a) => (
+                <Select {...a} value={value[f.key] ? 'IN_PROGRESS' : 'COMPLETED'} onChange={(e) => onChange({ ...value, [f.key]: e.target.value === 'IN_PROGRESS', ...(e.target.value === 'IN_PROGRESS' ? { completionDate: '' } : {}) })}>
+                  <option value="COMPLETED">{EDUCATION_STATUS_LABELS.COMPLETED}</option>
+                  <option value="IN_PROGRESS">{EDUCATION_STATUS_LABELS.IN_PROGRESS}</option>
+                </Select>
+              )}
+            </Field>,
+          );
+        }
         if (f.type === 'file') {
           return wrap(
-            <Field label={f.label} hint="PDF, PNG, JPG or WebP, up to 10 MB" error={errors[f.key]}>
+            <Field label={f.label} hint={`One document per entry. PDF, PNG, JPG or WebP, up to ${RECORD_FILE_MAX_MB} MB. Choosing a new file replaces the current one.`} error={errors[f.key]}>
               {(a) => (
                 <div className="flex flex-wrap items-center gap-2">
                   <label className="inline-flex cursor-pointer items-center gap-2 rounded-md border bg-card px-3 py-1.5 text-sm hover:bg-muted">
@@ -182,7 +202,7 @@ function RecordForm({ kind, employeeId, value, onChange, errors }: { kind: Profi
                     <input {...a} type="file" className="sr-only" accept={FILE_TYPES.join(',')} disabled={uploading} onChange={(e) => { const x = e.target.files?.[0]; e.target.value = ''; if (x) void upload(x); }} />
                   </label>
                   {!!value.fileId && (
-                    <Attachment employeeId={employeeId} file={{ id: String(value.fileId), name: value._fileName ?? 'Attached document', mimeType: value._fileType, size: value._fileSize }} detail="Not submitted yet" onRemove={() => onChange({ ...value, fileId: null, _fileName: undefined, _fileType: undefined, _fileSize: undefined })} />
+                    <Attachment employeeId={employeeId} file={{ id: String(value.fileId), name: value._fileName ?? 'Attached document', mimeType: value._fileType, size: value._fileSize }} detail={value.fileId === value._savedFileId ? 'Current document' : 'Not saved yet'} onRemove={() => onChange({ ...value, fileId: null, _fileName: undefined, _fileType: undefined, _fileSize: undefined })} />
                   )}
                 </div>
               )}
@@ -190,7 +210,7 @@ function RecordForm({ kind, employeeId, value, onChange, errors }: { kind: Profi
           );
         }
         return wrap(
-          <Field label={f.label} required={f.required} hint={f.hint} error={errors[f.key]}>
+          <Field label={f.label} required={f.required && !disabled} hint={f.hint} error={errors[f.key]}>
             {(a) =>
               f.type === 'textarea' ? <Textarea {...a} rows={3} value={s(f.key)} onChange={(e) => set(f.key, e.target.value)} />
               : f.type === 'select' ? (
@@ -226,8 +246,8 @@ function summary(kind: ProfileRecordKind, r: Row): { title: string; sub: string;
     case 'education':
       return {
         title: `${r.degreeTitle}${r.fieldOfStudy ? ` (${r.fieldOfStudy})` : ''}`,
-        sub: `${QUALIFICATION_LABELS[r.qualificationLevel as keyof typeof QUALIFICATION_LABELS] ?? r.qualificationLevel} · ${r.institution}${r.board ? ` · ${r.board}` : ''} · ${d(r.startDate)} – ${r.currentlyStudying ? 'Currently studying' : (d(r.completionDate) ?? '')}`,
-        lines: [['Grade / CGPA', r.grade as string]],
+        sub: `${QUALIFICATION_LABELS[r.qualificationLevel as keyof typeof QUALIFICATION_LABELS] ?? r.qualificationLevel} · ${r.institution}${r.board ? ` · ${r.board}` : ''} · ${d(r.startDate)} – ${r.currentlyStudying ? 'In progress' : (d(r.completionDate) ?? '')}`,
+        lines: [['Status', r.currentlyStudying ? EDUCATION_STATUS_LABELS.IN_PROGRESS : EDUCATION_STATUS_LABELS.COMPLETED], ['Grade / CGPA', r.grade as string]],
       };
     case 'certifications':
       return {
@@ -251,7 +271,7 @@ function summary(kind: ProfileRecordKind, r: Row): { title: string; sub: string;
 }
 
 function toDraft(kind: ProfileRecordKind, r: Row): Draft {
-  const d: Draft = { _key: r.id, _fileName: r.file?.name, _fileType: r.file?.mimeType, _fileSize: r.file?.size };
+  const d: Draft = { _key: r.id, _fileName: r.file?.name, _fileType: r.file?.mimeType, _fileSize: r.file?.size, _savedFileId: (r.fileId as string | null) ?? null };
   for (const f of FIELDS[kind]) d[f.key] = r[f.key] ?? (f.type === 'checkbox' ? false : '');
   return d;
 }
@@ -264,6 +284,8 @@ function RecordSection({ kind, employeeId, data, self, hr }: { kind: ProfileReco
   const meta = META[kind];
   const canAdd = data.canEdit[kind] && !(kind === 'experience' && data.noExperience);
   const canChange = data.canChange[kind];
+  // Education: at least one entry must stay (the server refuses to delete the last one too).
+  const canDelete = (r: Row) => canChange && !(kind === 'education' && rows.length <= 1 && rows[0]?.id === r.id);
   // One form open by default when nothing is recorded yet; "Add more" appends independent forms.
   const [drafts, setDrafts] = useState<Draft[]>(() => (rows.length ? [] : [blank(kind)]));
   const [errors, setErrors] = useState<Record<string, Record<string, string>>>({});
@@ -289,8 +311,8 @@ function RecordSection({ kind, employeeId, data, self, hr }: { kind: ProfileReco
     }))) return;
     setSaving(true);
     try {
-      await api.post(`/employees/${employeeId}/records/${kind}`, { items: drafts.map((d) => toBody(kind, d)) });
-      toast.success(drafts.length > 1 ? `${drafts.length} entries saved` : 'Saved');
+      const r = await api.post<{ added: number; skippedDuplicates?: number }>(`/employees/${employeeId}/records/${kind}`, { items: drafts.map((d) => toBody(kind, d)) });
+      toast.success(r.skippedDuplicates ? `${r.added} saved; ${r.skippedDuplicates} already on record and skipped` : r.added > 1 ? `${r.added} entries saved` : 'Saved');
       setDrafts([]);
       setErrors({});
       await refresh();
@@ -376,7 +398,7 @@ function RecordSection({ kind, employeeId, data, self, hr }: { kind: ProfileReco
                 {canChange && (
                   <div className="flex gap-1">
                     <Button size="icon" variant="ghost" aria-label="Edit entry" onClick={() => { setEditErrors({}); setEditing(toDraft(kind, r)); }}><Pencil className="h-4 w-4" /></Button>
-                    <Button size="icon" variant="ghost" aria-label="Delete entry" className="text-danger" onClick={() => void remove(r)}><Trash2 className="h-4 w-4" /></Button>
+                    {canDelete(r) && <Button size="icon" variant="ghost" aria-label="Delete entry" className="text-danger" onClick={() => void remove(r)}><Trash2 className="h-4 w-4" /></Button>}
                   </div>
                 )}
               </div>
@@ -393,7 +415,10 @@ function RecordSection({ kind, employeeId, data, self, hr }: { kind: ProfileReco
         {canAdd && drafts.map((d, i) => (
           <div key={d._key} className="rounded-lg border border-dashed bg-muted/20 p-4">
             <div className="mb-3 flex items-center justify-between">
-              <p className="text-sm font-medium">New entry {drafts.length > 1 ? i + 1 : ''}</p>
+              <p className="text-sm font-medium">
+                {kind === 'education' && rows.length === 0 && i === 0 ? 'Highest / latest qualification' : `New entry ${drafts.length > 1 ? i + 1 : ''}`}
+                {kind === 'education' && rows.length === 0 && i === 0 && <span className="ml-2 text-xs font-normal text-danger">Required</span>}
+              </p>
               {(drafts.length > 1 || rows.length > 0) && (
                 <Button size="sm" variant="ghost" onClick={() => setDrafts((x) => x.filter((y) => y._key !== d._key))}><X className="h-3.5 w-3.5" /> Remove</Button>
               )}
@@ -421,10 +446,11 @@ function RecordSection({ kind, employeeId, data, self, hr }: { kind: ProfileReco
 
 /** Experience, education, certifications and references for one employee (profile and HR view). */
 export function useProfileRecords(employeeId: string) {
-  return useApi<ProfileRecords>(`/employees/${employeeId}/records`);
+  return useApi<ProfileRecords>(employeeId ? `/employees/${employeeId}/records` : null);
 }
 
 export function RecordsPanel({ kind, employeeId, self, hr }: { kind: ProfileRecordKind; employeeId: string; self: boolean; hr: boolean }) {
+  // (also used on the onboarding page, where the education section is mandatory)
   const { data, isLoading, error } = useProfileRecords(employeeId);
   if (error) return <p className="text-sm text-danger">{error.message}</p>;
   if (isLoading || !data) return <Skeleton className="h-40" />;

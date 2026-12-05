@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import {
   PERMISSIONS as P,
+  buildOrgChart,
   canAssignRole,
   companyEmailDomains,
   joinedLabel,
@@ -24,6 +25,7 @@ import { DbService } from '../../db/db.service';
 import {
   departments,
   employeeExperiences,
+  employeeShiftAssignments,
   employeePositions,
   employees,
   levels,
@@ -33,11 +35,14 @@ import {
   tenants,
   userRoles,
   users,
+  workSchedules,
 } from '../../db/schema';
+import { AccessService } from '../auth/access.service';
 import { AuthService } from '../auth/auth.service';
 import { nextEmployeeCode } from '../auth/provisioning';
 
 const manager = alias(employees, 'manager');
+const teamLead = alias(employees, 'team_lead');
 
 /** Fields hidden from anyone other than the employee and org-wide HR/Ops (F4). */
 const CONFIDENTIAL = ['basicSalary', 'cnic', 'fatherCnic'] as const;
@@ -49,6 +54,7 @@ export class EmployeesService {
     private readonly scope: ScopeService,
     private readonly auth: AuthService,
     private readonly notify: NotificationsService,
+    private readonly access: AccessService,
   ) {}
 
   private baseSelect() {
@@ -81,8 +87,10 @@ export class EmployeesService {
         employmentStatus: employees.employmentStatus,
         basicSalary: employees.basicSalary,
         workScheduleId: employees.workScheduleId,
+        shiftName: workSchedules.name,
         onboardingCompletedAt: employees.onboardingCompletedAt,
         medicalEligible: employees.medicalEligible,
+        workArrangement: employees.workArrangement,
         hidePhone: employees.hidePhone,
         dependents: employees.dependents,
         socialLinks: employees.socialLinks,
@@ -94,7 +102,8 @@ export class EmployeesService {
       .from(employees)
       .innerJoin(departments, eq(departments.id, employees.departmentId))
       .innerJoin(levels, eq(levels.id, employees.levelId))
-      .leftJoin(manager, eq(manager.id, employees.reportingManagerId));
+      .leftJoin(manager, eq(manager.id, employees.reportingManagerId))
+      .leftJoin(workSchedules, eq(workSchedules.id, employees.workScheduleId));
   }
 
   private redact<T extends Record<string, unknown>>(row: T, user: AuthUser, phonesPrivate = false): T {
@@ -132,10 +141,13 @@ export class EmployeesService {
     await this.scope.assertCanView(id, P.EMPLOYEES_READ_ALL, P.EMPLOYEES_READ_TEAM);
     const row = one(await this.baseSelect().where(eq(employees.id, id)), 'Employee');
     const [team] = await this.db.tx
-      .select({ teamId: teams.id, teamName: teams.name, leadEmployeeId: teams.leadEmployeeId })
+      .select({ teamId: teams.id, teamName: teams.name, leadEmployeeId: teams.leadEmployeeId, leadName: teamLead.fullName, role: sql<'MEMBER' | 'LEAD'>`'MEMBER'` })
       .from(teamMembers)
       .innerJoin(teams, eq(teams.id, teamMembers.teamId))
+      .innerJoin(teamLead, eq(teamLead.id, teams.leadEmployeeId))
       .where(eq(teamMembers.employeeId, id));
+    // Team Leads aren't members of the team they lead: show the team(s) they lead instead.
+    const led = await this.db.tx.select({ teamId: teams.id, teamName: teams.name }).from(teams).where(and(eq(teams.leadEmployeeId, id), eq(teams.isActive, true))).orderBy(asc(teams.name));
     const roles = row.userId
       ? (await this.db.tx.select({ role: userRoles.role }).from(userRoles).where(eq(userRoles.userId, row.userId))).map((r) => r.role)
       : [];
@@ -144,7 +156,76 @@ export class EmployeesService {
       .select({ n: sql<number>`count(*)::int` })
       .from(employeePositions)
       .where(and(eq(employeePositions.employeeId, id), eq(employeePositions.changeType, 'PROMOTED')))) as [{ n: number }];
-    return { ...this.redact(row, currentUser(), await this.phonesPrivate()), team: team ?? null, roles, accountStatus: account?.status ?? null, hasPromotions: promotions > 0, tenure: tenureLabel(row.joiningDate) };
+    const [shift] = row.workScheduleId
+      ? await this.db.tx.select({ id: workSchedules.id, name: workSchedules.name, startTime: workSchedules.startTime, endTime: workSchedules.endTime, isActive: workSchedules.isActive }).from(workSchedules).where(eq(workSchedules.id, row.workScheduleId))
+      : [];
+    return { ...this.redact(row, currentUser(), await this.phonesPrivate()), shift: shift ?? null, team: team ?? null, ledTeams: led, roles, accountStatus: account?.status ?? null, hasPromotions: promotions > 0, tenure: tenureLabel(row.joiningDate) };
+  }
+
+  /* ---------------- Shift assignment ---------------- */
+
+  /** A shift that can be assigned: one of this company's shifts (work schedules) and active. */
+  private async activeShift(id: string) {
+    const [ws] = await this.db.tx.select({ id: workSchedules.id, isActive: workSchedules.isActive }).from(workSchedules).where(eq(workSchedules.id, id));
+    if (!ws) throw badRequest('Select one of the company shifts', 'SHIFT_NOT_FOUND');
+    if (!ws.isActive) throw badRequest('This shift is inactive. Select an active shift.', 'SHIFT_INACTIVE');
+    return ws.id;
+  }
+
+  /** Without a choice (imports, API clients), new employees get the company default shift. */
+  private async defaultShift() {
+    const [ws] = await this.db.tx.select({ id: workSchedules.id }).from(workSchedules).where(and(eq(workSchedules.isDefault, true), eq(workSchedules.isActive, true))).limit(1);
+    return ws?.id ?? null;
+  }
+
+  /**
+   * Records a shift change in the history, effective today (or the joining date for someone who hasn't joined yet).
+   * Days before that keep their shift: attendance already recorded is not touched.
+   */
+  private async recordShift(emp: { id: string; joiningDate: string }, workScheduleId: string) {
+    const tx = this.db.tx;
+    const actor = currentUser();
+    const today = todayIn((await tenantInfo(tx)).timezone);
+    const effectiveFrom = emp.joiningDate > today ? emp.joiningDate : today;
+    await tx
+      .insert(employeeShiftAssignments)
+      .values({ tenantId: actor.tenantId, employeeId: emp.id, workScheduleId, effectiveFrom, assignedByUserId: actor.userId })
+      .onConflictDoUpdate({ target: [employeeShiftAssignments.employeeId, employeeShiftAssignments.effectiveFrom], set: { workScheduleId, assignedByUserId: actor.userId, createdAt: new Date() } });
+    return effectiveFrom;
+  }
+
+  /** Shift Assignment: HR/Admin sets or changes an employee's shift. */
+  async assignShift(id: string, workScheduleId: string) {
+    const tx = this.db.tx;
+    const cur = one(await tx.select().from(employees).where(eq(employees.id, id)), 'Employee');
+    await this.activeShift(workScheduleId);
+    if (cur.workScheduleId === workScheduleId) return { employeeId: id, workScheduleId, changed: false };
+    await tx.update(employees).set({ workScheduleId }).where(eq(employees.id, id));
+    const effectiveFrom = await this.recordShift(cur, workScheduleId);
+    return { employeeId: id, workScheduleId, effectiveFrom, changed: true };
+  }
+
+  /** The employee's shift history, newest first (who changed it and from when). */
+  async shiftHistory(id: string) {
+    await this.scope.assertCanView(id, P.EMPLOYEES_READ_ALL, P.EMPLOYEES_READ_TEAM);
+    const assignedBy = alias(employees, 'assigned_by');
+    return this.db.tx
+      .select({
+        id: employeeShiftAssignments.id,
+        effectiveFrom: employeeShiftAssignments.effectiveFrom,
+        workScheduleId: employeeShiftAssignments.workScheduleId,
+        shiftName: workSchedules.name,
+        startTime: workSchedules.startTime,
+        endTime: workSchedules.endTime,
+        assignedBy: assignedBy.fullName,
+        createdAt: employeeShiftAssignments.createdAt,
+      })
+      .from(employeeShiftAssignments)
+      .leftJoin(workSchedules, eq(workSchedules.id, employeeShiftAssignments.workScheduleId))
+      .leftJoin(users, eq(users.id, employeeShiftAssignments.assignedByUserId))
+      .leftJoin(assignedBy, eq(assignedBy.id, users.employeeId))
+      .where(eq(employeeShiftAssignments.employeeId, id))
+      .orderBy(desc(employeeShiftAssignments.effectiveFrom));
   }
 
   private async validatePlacement(departmentId: string, levelId: string) {
@@ -163,9 +244,11 @@ export class EmployeesService {
     const actor = currentUser();
     for (const r of input.roles) if (!canAssignRole(actor.roles, r)) throw forbidden(`You cannot grant the ${r} role`);
     const { level } = await this.validatePlacement(input.departmentId, input.levelId);
+    await this.assertReportingManager(null, input.reportingManagerId);
     await this.assertCompanyEmail(input.email);
     if (await emailInUse(this.db, input.email)) throw conflict('This email is already used by another account. Every account needs its own email.', 'EMAIL_TAKEN');
     await this.assertSeatAvailable();
+    const shiftId = input.workScheduleId ? await this.activeShift(input.workScheduleId) : await this.defaultShift();
 
     const salary = input.basicSalary ?? level.defaultSalary; // B7 auto-fill, HR may override
     const emp = one(
@@ -190,8 +273,9 @@ export class EmployeesService {
           hierarchyTier: input.hierarchyTier,
           joiningDate: input.joiningDate,
           basicSalary: salary,
-          workScheduleId: input.workScheduleId ?? null,
+          workScheduleId: shiftId,
           medicalEligible: input.medicalEligible ?? false,
+          workArrangement: input.workArrangement ?? 'OFFICE',
           hidePhone: input.hidePhone ?? false,
           dependents: input.dependents ?? 0,
           socialLinks: input.socialLinks ?? {},
@@ -210,6 +294,7 @@ export class EmployeesService {
       changeType: 'JOINED',
       recordedByUserId: actor.userId,
     });
+    await tx.insert(employeeShiftAssignments).values({ tenantId: actor.tenantId, employeeId: emp.id, workScheduleId: shiftId, effectiveFrom: emp.joiningDate, assignedByUserId: actor.userId });
     // HR either emails an invitation or sets the first password (the person can be asked to change it).
     const user = one(
       await tx
@@ -246,7 +331,11 @@ export class EmployeesService {
     const tx = this.db.tx;
     const cur = one(await tx.select().from(employees).where(eq(employees.id, id)), 'Employee');
     if (input.departmentId || input.levelId) await this.validatePlacement(input.departmentId ?? cur.departmentId, input.levelId ?? cur.levelId);
-    if (input.reportingManagerId === id) throw badRequest('An employee cannot report to themselves');
+    if (input.reportingManagerId !== undefined && input.reportingManagerId !== cur.reportingManagerId) await this.assertReportingManager(id, input.reportingManagerId);
+    if (input.roles) {
+      if (!currentUser().permissions.has(P.USERS_MANAGE_ACCESS)) throw forbidden('You are not allowed to change system roles');
+      if (!cur.userId) throw badRequest('This employee has no login account, so roles cannot be assigned', 'NO_ACCOUNT');
+    }
     if (input.email && input.email !== cur.email) await this.assertCompanyEmail(input.email);
     if (input.email && input.email !== cur.email && (await emailInUse(this.db, input.email, cur.userId ?? undefined))) {
       throw conflict('This email is already used by another account. Every account needs its own email.', 'EMAIL_TAKEN');
@@ -254,10 +343,16 @@ export class EmployeesService {
     if (input.email && input.email !== cur.email && cur.userId) {
       await tx.update(users).set({ email: input.email }).where(eq(users.id, cur.userId));
     }
-    const { roles: _r, sendInvite: _s, password: _p, mustChangePassword: _m, ...rest } = input as EmployeeUpdateInput & { roles?: unknown; sendInvite?: unknown; password?: unknown; mustChangePassword?: unknown };
+    const shiftChanged = input.workScheduleId !== undefined && input.workScheduleId !== cur.workScheduleId;
+    if (input.workScheduleId === null) throw badRequest('Select a shift', 'SHIFT_REQUIRED');
+    if (shiftChanged) await this.activeShift(input.workScheduleId!);
+    const { roles, sendInvite: _s, password: _p, mustChangePassword: _m, ...rest } = input as EmployeeUpdateInput & { sendInvite?: unknown; password?: unknown; mustChangePassword?: unknown };
     if (input.employmentStatus === 'ACTIVE' && cur.employmentStatus !== 'ACTIVE') await this.assertSeatAvailable();
     if (input.noExperience && !cur.noExperience) await this.assertNoExperienceRecords(id);
-    const updated = one(await tx.update(employees).set(rest).where(eq(employees.id, id)).returning());
+    const updated = Object.keys(rest).length ? one(await tx.update(employees).set(rest).where(eq(employees.id, id)).returning()) : cur;
+    if (shiftChanged) await this.recordShift(updated, input.workScheduleId!);
+    const assignedRoles = roles && cur.userId ? await this.access.assignRoles(cur.userId, roles) : undefined;
+    if (input.departmentId && input.departmentId !== cur.departmentId) await this.leaveTeamsOutside(id, input.departmentId);
     // Level/department/salary changes through edit are recorded as an adjustment in the position history.
     if (input.levelId && input.levelId !== cur.levelId) {
       await this.closeAndOpenPosition(updated, 'ADJUSTED', todayIn((await tenantInfo(tx)).timezone));
@@ -270,7 +365,14 @@ export class EmployeesService {
       await tx.update(employees).set({ exitDate: null }).where(eq(employees.id, id));
       if (cur.userId) await this.restoreLogin(cur.userId);
     }
-    return updated;
+    return assignedRoles ? { ...updated, roles: assignedRoles } : updated;
+  }
+
+  /** Teams belong to a department: someone who moves to another department leaves their old team. */
+  private async leaveTeamsOutside(employeeId: string, departmentId: string) {
+    await this.db.tx.execute(sql`
+      delete from team_members tm using teams t
+      where tm.team_id = t.id and tm.employee_id = ${employeeId} and t.department_id <> ${departmentId}`);
   }
 
   /** Subscription limit on active employees. */
@@ -405,6 +507,7 @@ export class EmployeesService {
         .where(eq(employees.id, id))
         .returning(),
     );
+    if (departmentId !== cur.departmentId) await this.leaveTeamsOutside(id, departmentId);
     await this.closeAndOpenPosition(updated, changeType, input.effectiveDate, input.notes);
     await this.notify.notifyEmployees([id], {
       type: 'employee.promoted',
@@ -525,22 +628,75 @@ export class EmployeesService {
     }));
   }
 
-  /** Organisational hierarchy, top to bottom (B5). */
+  /**
+   * Organisational hierarchy, top to bottom (B5): company → CEO → Directors → … built from reporting managers.
+   * Each person comes with `parentId` (who they are drawn under) and `placedBy` (MANAGER, or how it was inferred
+   * when no valid manager is set), so the chart is always one finite tree that follows the latest data.
+   */
   async orgChart() {
-    const rows = await this.db.tx
+    const tx = this.db.tx;
+    const rows = await tx
       .select({
         id: employees.id,
         fullName: employees.fullName,
         designation: employees.designation,
         avatarFileId: employees.avatarFileId,
+        departmentId: employees.departmentId,
         departmentName: departments.name,
         hierarchyTier: employees.hierarchyTier,
         reportingManagerId: employees.reportingManagerId,
       })
       .from(employees)
       .innerJoin(departments, eq(departments.id, employees.departmentId))
-      .where(eq(employees.employmentStatus, 'ACTIVE'));
-    return rows;
+      .where(eq(employees.employmentStatus, 'ACTIVE'))
+      .orderBy(asc(employees.fullName));
+    const heads = await tx.select({ id: departments.id, head: departments.headEmployeeId }).from(departments);
+    const leads = await tx.select({ employeeId: teamMembers.employeeId, lead: teams.leadEmployeeId }).from(teamMembers).innerJoin(teams, eq(teams.id, teamMembers.teamId)).where(eq(teams.isActive, true));
+    const placement = buildOrgChart(rows, {
+      departmentHeads: Object.fromEntries(heads.map((h) => [h.id, h.head])),
+      teamLeads: Object.fromEntries(leads.map((l) => [l.employeeId, l.lead])),
+    });
+    const teamOf = new Map(leads.map((l) => [l.employeeId, l]));
+    const teamIdOf = new Map((await tx.select({ employeeId: teamMembers.employeeId, teamId: teamMembers.teamId }).from(teamMembers)).map((m) => [m.employeeId, m.teamId]));
+    return rows.map((r) => {
+      const p = placement.get(r.id)!;
+      return { ...r, teamId: teamOf.has(r.id) ? (teamIdOf.get(r.id) ?? null) : null, parentId: p.parentId, placedBy: p.via, managerIgnored: !!p.cycle || (!!r.reportingManagerId && p.via !== 'MANAGER') };
+    });
+  }
+
+  /** Departments with their teams and Team Leads, for the "Departments & teams" org chart (B5). */
+  async orgStructure() {
+    const tx = this.db.tx;
+    const depts = await tx
+      .select({ id: departments.id, name: departments.name, code: departments.code, headEmployeeId: departments.headEmployeeId })
+      .from(departments)
+      .where(eq(departments.isActive, true))
+      .orderBy(asc(departments.name));
+    const ts = await tx
+      .select({ id: teams.id, name: teams.name, departmentId: teams.departmentId, leadEmployeeId: teams.leadEmployeeId })
+      .from(teams)
+      .where(eq(teams.isActive, true))
+      .orderBy(asc(teams.name));
+    return depts.map((d) => ({ ...d, teams: ts.filter((t) => t.departmentId === d.id) }));
+  }
+
+  /** A manager must be another existing employee, and the chain above them must not lead back to this person. */
+  private async assertReportingManager(employeeId: string | null, managerId: string | null | undefined) {
+    if (!managerId) return;
+    if (employeeId && managerId === employeeId) throw badRequest('An employee cannot report to themselves', 'SELF_REPORTING');
+    const tx = this.db.tx;
+    const [m] = await tx.select({ id: employees.id }).from(employees).where(eq(employees.id, managerId));
+    if (!m) throw badRequest('The selected reporting manager was not found', 'MANAGER_NOT_FOUND');
+    if (!employeeId) return;
+    // Walk up from the new manager; reaching this employee means the change would create a loop.
+    const chain = await tx.execute(sql`
+      with recursive up(id, manager_id, depth) as (
+        select id, reporting_manager_id, 1 from employees where id = ${managerId}
+        union all
+        select e.id, e.reporting_manager_id, up.depth + 1 from employees e join up on e.id = up.manager_id where up.depth < 500
+      ) cycle id set is_cycle using path
+      select 1 from up where id = ${employeeId} limit 1`);
+    if (chain.rows.length) throw badRequest('This would create a circular reporting line: the selected manager already reports (directly or indirectly) to this employee.', 'CIRCULAR_REPORTING');
   }
 
   /* ---------------- B6 headcount ---------------- */

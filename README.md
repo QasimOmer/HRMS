@@ -64,7 +64,7 @@ Every change in the demo is refused by the API, so visitors can't break it.
   Each company page has a **Billing** card: monthly or yearly cycle, invoices, **Mark paid** / **Mark unpaid**, and the
   demo switch. The list shows each company's payment status.
 - **Leads**: demo visitors and website sign-ups, with CSV export.
-- **Platform settings → Plans & pricing**: monthly and yearly price per plan. The homepage, sign-up page and every
+- **Platform settings → Plans & pricing**: monthly and yearly price per employee for each plan. The homepage, sign-up page and every
   company's Billing page show them live.
 - **Platform settings → General**: the platform currency (all plans use it), the sign-in page footer (`{year}` is filled
   in), and the platform logo and favicon.
@@ -75,7 +75,8 @@ Every change in the demo is refused by the API, so visitors can't break it.
 
 There's no card gateway yet; payments are confirmed by hand.
 
-1. Each billing period has an invoice at the plan's monthly or yearly price.
+1. Each billing period has an invoice priced **per employee**: the plan's monthly or yearly price × the company's
+   active employees when the invoice is created (at least one).
 2. The Company Admin pays with one of your payment methods and enters the transaction reference on **Billing & plan**.
 3. You check it and click **Mark paid**: the company is paid until the end of that period.
 4. When a period ends, the next invoice is created automatically and the company shows **Payment due** for 7 days,

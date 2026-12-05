@@ -11,7 +11,10 @@ export const salaryComponentSchema = z
     employeeId: uuid.nullable().optional(),
     departmentId: uuid.nullable().optional(),
     isActive: z.boolean().default(true),
+    /** Deductions only: counts as tax withheld in reports (income tax, withholding tax…). */
+    isTax: z.boolean().default(false),
   })
+  .refine((v) => !v.isTax || v.kind === 'DEDUCTION', { message: 'Only deductions can be taxes', path: ['isTax'] })
   .refine((v) => !v.isPercentOfBasic || v.amount <= 100, { message: 'Percentage must be ≤ 100', path: ['amount'] });
 
 export const payrollRunSchema = z.object({ period });

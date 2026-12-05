@@ -2,7 +2,7 @@
 
 import { PERMISSIONS as P } from '@hrms/shared';
 import { AlarmClock, CalendarCheck, CalendarDays, CalendarPlus, CalendarRange, Clock, Coffee, Hourglass, House, Inbox, LogIn, LogOut, Plane, Timer } from 'lucide-react';
-import Link from 'next/link';
+import Link from '@/components/ui/link';
 import { CalendarView } from '@/components/calendar-view';
 import { QuickActions, type QuickAction } from '@/components/overview';
 import { Card, CardBody, CardHeader, EmptyState, ErrorState, PageHeader, Progress, Skeleton, Stat, StatusBadge } from '@/components/ui/display';

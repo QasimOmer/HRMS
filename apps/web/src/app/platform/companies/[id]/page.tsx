@@ -2,7 +2,7 @@
 
 import { MODULE_INFO, type Module } from '@hrms/shared';
 import { ArrowLeft, Building2, Mail, Save, ShieldOff, ShieldCheck } from 'lucide-react';
-import Link from 'next/link';
+import Link from '@/components/ui/link';
 import { useQueryClient } from '@tanstack/react-query';
 import { use, useEffect, useState } from 'react';
 import { CompanyLogo } from '@/components/brand';

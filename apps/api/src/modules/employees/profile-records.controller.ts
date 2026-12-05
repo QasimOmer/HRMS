@@ -1,7 +1,7 @@
 import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, Query, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { BadRequestException } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { PERMISSIONS as P, PROFILE_RECORD_KINDS, PROFILE_RECORD_SCHEMAS, durationLabel, recordBatchSchema, type ProfileRecordKind } from '@hrms/shared';
+import { PERMISSIONS as P, PROFILE_RECORD_KINDS, PROFILE_RECORD_SCHEMAS, compareEducation, durationLabel, recordBatchSchema, type ProfileRecordKind } from '@hrms/shared';
 import { and, desc, eq, getTableColumns, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { config } from '../../config';
@@ -133,7 +133,8 @@ export class ProfileRecordsController {
       // Once saved, entries are read-only for the employee: only HR / Company Admin edit or delete them.
       canChange: { experience: hr, education: hr, certifications: hr, references: hr },
       experience: experience.map((r) => ({ ...r, duration: durationLabel(r.startDate, r.endDate), file: file(r.fileId) })),
-      education: education.map((r) => ({ ...r, file: file(r.fileId) })),
+      // Highest / latest qualification first.
+      education: [...education].sort(compareEducation).map((r) => ({ ...r, file: file(r.fileId) })),
       certifications: certifications.map((r) => ({ ...r, file: file(r.fileId) })),
       // Contact details of references never leave the server for anyone but HR / Company Admin.
       references: references.map((r) => (hr ? { ...r, contactHidden: false } : { ...r, email: null, phone: null, contactHidden: true })),
@@ -147,20 +148,66 @@ export class ProfileRecordsController {
     this.assertWriter(id);
     const hr = this.hr();
     const u = currentUser();
+    // Lock the employee row: a double click or a repeated request waits here and then sees the first submission.
+    await this.db.tx.execute(sql`select 1 from employees where id = ${id} for update`);
     const emp = await this.employee(id);
     const once = SUBMIT_ONCE[kind];
     if (once && !hr && emp[once]) throw forbidden(`Your ${KIND_LABEL[kind]} were already submitted. Ask HR to make changes.`);
     if (kind === 'experience' && emp.noExperience) throw badRequest('Untick "No previous experience" before adding experience.', 'NO_EXPERIENCE');
-    const { items } = parse(recordBatchSchema(PROFILE_RECORD_SCHEMAS[kind] as z.ZodType<Record<string, unknown>>), raw);
-    await this.assertFiles(items.map((i) => i.fileId as string | null | undefined));
+    const { items: parsed } = parse(recordBatchSchema(PROFILE_RECORD_SCHEMAS[kind] as z.ZodType<Record<string, unknown>>), raw);
+    // One document belongs to one entry.
+    const attached = parsed.map((i) => i.fileId as string | null | undefined).filter((f): f is string => !!f);
+    if (new Set(attached).size !== attached.length) throw badRequest('Each entry needs its own document. The same file is attached to two entries.', 'DUPLICATE_FILE');
+    await this.assertFiles(attached);
+    for (const f of attached) if (await this.fileInUse(f)) throw badRequest('That document is already attached to another entry. Upload a separate file for each entry.', 'DUPLICATE_FILE');
     const table = TABLES[kind];
-    const rows = await this.db.tx
-      .insert(table)
-      .values(items.map((i) => ({ ...i, tenantId: u.tenantId, employeeId: id, createdByUserId: u.userId })) as never)
-      .returning();
+    // Entries identical to one already saved (or to another in this batch) are not stored twice.
+    const t = table as typeof employeeEducations;
+    const existing = (await this.db.tx.select().from(t).where(eq(t.employeeId, id))) as unknown as Record<string, unknown>[];
+    const seen = new Set(existing.map((r) => this.fingerprint(kind, r)));
+    const items = parsed.filter((i) => {
+      const key = this.fingerprint(kind, i);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    const rows = items.length
+      ? await this.db.tx
+          .insert(table)
+          .values(items.map((i) => ({ ...i, tenantId: u.tenantId, employeeId: id, createdByUserId: u.userId })) as never)
+          .returning()
+      : [];
     // The employee's one submission: lock it (HR adding entries doesn't use up the employee's turn).
     if (once && !hr) await this.db.tx.update(employees).set({ [once]: new Date() }).where(eq(employees.id, id));
-    return { id, kind, added: (rows as unknown[]).length };
+    return { id, kind, added: (rows as unknown[]).length, skippedDuplicates: parsed.length - items.length };
+  }
+
+  /** What makes two entries "the same" (the document does not count, so re-submitting with a new upload is still a duplicate). */
+  private fingerprint(kind: ProfileRecordKind, r: Record<string, unknown>): string {
+    const keys: Record<ProfileRecordKind, string[]> = {
+      education: ['qualificationLevel', 'degreeTitle', 'institution', 'startDate'],
+      experience: ['companyName', 'designation', 'startDate'],
+      certifications: ['name', 'issuer', 'issueDate'],
+      references: ['name', 'organisation'],
+    };
+    return keys[kind].map((k) => String(r[k] ?? '').trim().toLowerCase()).join('|');
+  }
+
+  /** Is this file attached to any profile entry (other than `exceptRecordId`), employee document or avatar? */
+  private async fileInUse(fileId: string, exceptRecordId?: string): Promise<boolean> {
+    const except = exceptRecordId ?? '00000000-0000-0000-0000-000000000000';
+    const [{ n }] = (await this.db.tx.execute(sql`
+      select ((select count(*) from employee_experiences where file_id = ${fileId} and id <> ${except})
+        + (select count(*) from employee_educations where file_id = ${fileId} and id <> ${except})
+        + (select count(*) from employee_certifications where file_id = ${fileId} and id <> ${except})
+        + (select count(*) from employee_documents where file_id = ${fileId})
+        + (select count(*) from employees where avatar_file_id = ${fileId}))::int as n`)).rows as [{ n: number }];
+    return n > 0;
+  }
+
+  /** A document that was replaced, or whose entry was deleted, is removed from storage unless something else still uses it. */
+  private async discardIfUnused(fileId: string | null | undefined) {
+    if (fileId && !(await this.fileInUse(fileId))) await this.storage.discard(fileId);
   }
 
   @Patch('employees/:id/records/:kind/:recordId')
@@ -173,18 +220,26 @@ export class ProfileRecordsController {
   ) {
     await this.assertChange(id, kind);
     const body = parse(PROFILE_RECORD_SCHEMAS[kind] as z.ZodType<Record<string, unknown>>, raw);
-    await this.assertFiles([body.fileId as string | null | undefined]);
     const table = TABLES[kind];
-    // Optional fields left out are cleared, so the record matches the form.
-    const blank = Object.fromEntries(Object.keys(getTableColumns(table)).filter((k) => !['id', 'tenantId', 'employeeId', 'createdByUserId', 'createdAt', 'updatedAt'].includes(k)).map((k) => [k, null]));
     const t = table as typeof employeeExperiences;
-    const [row] = await this.db.tx
+    const [before] = await this.db.tx.select().from(t).where(and(eq(t.id, recordId), eq(t.employeeId, id)));
+    if (!before) throw badRequest('That entry was not found', 'NOT_FOUND');
+    // The document only changes when the form sends a new file id or null (removed). Editing other details keeps it.
+    const hasFileKey = typeof raw === 'object' && raw !== null && 'fileId' in raw;
+    const nextFile = hasFileKey ? ((body.fileId as string | null | undefined) ?? null) : (before.fileId ?? null);
+    if (nextFile && nextFile !== before.fileId) {
+      await this.assertFiles([nextFile]);
+      if (await this.fileInUse(nextFile, recordId)) throw badRequest('That document is already attached to another entry. Upload a separate file for each entry.', 'DUPLICATE_FILE');
+    }
+    // Optional fields left out are cleared, so the record matches the form.
+    const blank = Object.fromEntries(Object.keys(getTableColumns(table)).filter((k) => !['id', 'tenantId', 'employeeId', 'createdByUserId', 'createdAt', 'updatedAt', 'fileId'].includes(k)).map((k) => [k, null]));
+    const { fileId: _f, ...fields } = body;
+    await this.db.tx
       .update(t)
-      .set({ ...blank, ...body } as never)
-      .where(and(eq(t.id, recordId), eq(t.employeeId, id)))
-      .returning();
-    if (!row) throw badRequest('That entry was not found', 'NOT_FOUND');
-    return { id, kind, recordId };
+      .set({ ...blank, ...fields, fileId: nextFile } as never)
+      .where(and(eq(t.id, recordId), eq(t.employeeId, id)));
+    if (before.fileId && before.fileId !== nextFile) await this.discardIfUnused(before.fileId);
+    return { id, kind, recordId, fileId: nextFile };
   }
 
   @Delete('employees/:id/records/:kind/:recordId')
@@ -192,8 +247,14 @@ export class ProfileRecordsController {
   async remove(@Param('id', ParseUUIDPipe) id: string, @Param('kind', kindParam) kind: ProfileRecordKind, @Param('recordId', ParseUUIDPipe) recordId: string) {
     await this.assertChange(id, kind);
     const t = TABLES[kind] as typeof employeeExperiences;
-    const [row] = await this.db.tx.delete(t).where(and(eq(t.id, recordId), eq(t.employeeId, id))).returning({ id: t.id });
+    if (kind === 'education') {
+      // At least one complete education entry (the highest qualification) must stay on record.
+      const [{ n }] = (await this.db.tx.select({ n: sql<number>`count(*)::int` }).from(employeeEducations).where(eq(employeeEducations.employeeId, id))) as [{ n: number }];
+      if (n <= 1) throw badRequest('At least one education entry is required. Edit this entry instead of deleting it.', 'EDUCATION_REQUIRED');
+    }
+    const [row] = await this.db.tx.delete(t).where(and(eq(t.id, recordId), eq(t.employeeId, id))).returning({ id: t.id, fileId: t.fileId });
     if (!row) throw badRequest('That entry was not found', 'NOT_FOUND');
+    await this.discardIfUnused(row.fileId);
     return { id, kind, recordId, deleted: true };
   }
 
@@ -212,8 +273,9 @@ export class ProfileRecordsController {
   async uploadFile(@Param('id', ParseUUIDPipe) id: string, @UploadedFile() file: UploadedFileLike) {
     this.assertWriter(id);
     await this.employee(id);
-    const f = await this.storage.save(file, 'document');
-    return { id, fileId: f.id, name: f.originalName, mimeType: f.mimeType, size: f.size };
+    // Uploading the same file again (repeated clicks, re-opened forms) reuses the copy that is not attached yet.
+    const f = await this.storage.saveOnce(file, 'document', async (fileId) => !(await this.fileInUse(fileId)));
+    return { id, fileId: f.id, name: f.originalName, mimeType: f.mimeType, size: f.size, reused: f.reused };
   }
 
   /**

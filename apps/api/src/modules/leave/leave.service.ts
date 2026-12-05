@@ -19,14 +19,14 @@ export class LeaveService {
   /** Working days in range, excluding weekends (per schedule) and holidays. */
   async countDays(employeeId: string, start: string, end: string, halfDay: boolean): Promise<number> {
     const tx = this.db.tx;
-    const schedule = await this.attendance.scheduleFor(employeeId);
+    const shiftOn = await this.attendance.shiftResolver(employeeId);
     const [emp] = await tx.select({ dept: employees.departmentId }).from(employees).where(eq(employees.id, employeeId));
     const hols = await tx
       .select({ date: holidays.date })
       .from(holidays)
       .where(and(gte(holidays.date, start), lte(holidays.date, end), or(isNull(holidays.departmentId), eq(holidays.departmentId, emp!.dept))));
     const set = new Set(hols.map((h) => h.date));
-    const n = eachDay(start, end).filter((d) => schedule.workingDays.includes(dayOfWeek(d)) && !set.has(d)).length;
+    const n = eachDay(start, end).filter((d) => shiftOn(d).workingDays.includes(dayOfWeek(d)) && !set.has(d)).length;
     return halfDay ? (n ? 0.5 : 0) : n;
   }
 

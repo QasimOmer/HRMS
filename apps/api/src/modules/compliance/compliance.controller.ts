@@ -24,6 +24,7 @@ import { zp } from '../../common/zod.pipe';
 import { NotificationsService } from '../../core/notifications.service';
 import { ScopeService } from '../../core/scope.service';
 import { StorageService, type UploadedFileLike } from '../../core/storage.service';
+import { LettersService } from '../letters/letters.service';
 import { DbService } from '../../db/db.service';
 import {
   complaints,
@@ -45,6 +46,7 @@ export class ComplianceController {
     private readonly storage: StorageService,
     private readonly notify: NotificationsService,
     private readonly scope: ScopeService,
+    private readonly letters: LettersService,
   ) {}
 
   /**
@@ -80,6 +82,11 @@ export class ComplianceController {
     if (u.permissions.has(P.POLICIES_MANAGE)) out.draftPolicies = await n(policies, eq(policies.status, 'DRAFT'));
     if (u.permissions.has(P.COMPLAINTS_MANAGE)) out.openComplaints = await n(complaints, sql`${complaints.status} in ('SUBMITTED', 'UNDER_REVIEW')`);
     if (u.permissions.has(P.QUERIES_READ_ALL)) out.openQueriesAll = await n(queries, open);
+    // Issued HR letters (plan module HR_LETTERS): the company register for issuers, own letters for everyone else.
+    if (u.modules.includes('HR_LETTERS')) {
+      if (u.permissions.has(P.LETTERS_ISSUE)) out.issuedLetters = await this.letters.summary();
+      else if (u.employeeId) out.myLetters = await this.letters.mine(5);
+    }
     return out;
   }
 

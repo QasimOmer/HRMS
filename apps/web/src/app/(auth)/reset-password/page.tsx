@@ -1,7 +1,7 @@
 'use client';
 
 import { password } from '@hrms/shared';
-import Link from 'next/link';
+import Link from '@/components/ui/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useState } from 'react';
 import { z } from 'zod';
@@ -49,7 +49,7 @@ function ResetForm() {
     <>
       <h1 className="text-2xl font-semibold tracking-tight">{invite ? 'Welcome! Set your password' : 'Choose a new password'}</h1>
       <p className="mt-1 text-sm text-muted-foreground">Use at least 12 characters with upper and lower case letters and a number.</p>
-      <form onSubmit={onSubmit} className="mt-8 space-y-4" noValidate>
+      <form method="post" onSubmit={onSubmit} className="mt-8 space-y-4" noValidate>
         {error && (
           <div role="alert" className="rounded-md border border-danger/30 bg-danger-soft px-3 py-2 text-sm text-danger">
             {error}

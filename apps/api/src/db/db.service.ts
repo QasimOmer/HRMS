@@ -40,7 +40,12 @@ export class DbService implements OnModuleDestroy {
       connectionString: config().DATABASE_URL,
       max: config().DB_POOL_MAX,
       idleTimeoutMillis: 30_000,
+      // Never wait forever: a stalled connect (Neon waking up, pool full) or a silently dropped connection
+      // used to leave requests hanging until the process was restarted, and the host then answered 429.
+      connectionTimeoutMillis: 10_000,
+      query_timeout: 35_000, // client side, so it fires even when the server is gone
       statement_timeout: 30_000,
+      keepAlive: true,
     });
     // Hosted Postgres (Neon, Supabase, …) closes idle connections. Without a listener, that 'error'
     // event is unhandled and crashes the whole process; the pool replaces the client on its own.

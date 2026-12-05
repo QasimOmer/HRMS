@@ -2,7 +2,7 @@
 
 import { MODULE_INFO, MODULES, createCompanySchema, platformAdminSchema, suggestEmailDomain, type Module } from '@hrms/shared';
 import { Building2, Copy, LogOut, RefreshCw, Settings, Users } from 'lucide-react';
-import Link from 'next/link';
+import Link from '@/components/ui/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';

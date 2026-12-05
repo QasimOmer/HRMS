@@ -1,7 +1,7 @@
 'use client';
 
 import { CheckCircle2 } from 'lucide-react';
-import Link from 'next/link';
+import Link from '@/components/ui/link';
 import { use, useState } from 'react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';

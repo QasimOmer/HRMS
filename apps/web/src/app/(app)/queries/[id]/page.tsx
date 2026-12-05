@@ -2,7 +2,7 @@
 
 import { QUERY_STATUSES } from '@hrms/shared';
 import { ArrowLeft, Send } from 'lucide-react';
-import Link from 'next/link';
+import Link from '@/components/ui/link';
 import { use, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Avatar, Card, CardBody, ErrorState, PageHeader, Skeleton, StatusBadge } from '@/components/ui/display';

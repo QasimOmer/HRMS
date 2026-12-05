@@ -2,7 +2,7 @@
 
 import { PERMISSIONS as P, formatPhoneDisplay, joinedLabel, type Paginated } from '@hrms/shared';
 import { BadgeCheck, Building2, Contact, FileText, IdCard, Network, TrendingUp, UserMinus, UserPlus, UserRound, Users, UsersRound, UserCheck } from 'lucide-react';
-import Link from 'next/link';
+import Link from '@/components/ui/link';
 import { useMemo } from 'react';
 import { QuickActions, type QuickAction } from '@/components/overview';
 import { Bars } from '@/components/ui/charts';

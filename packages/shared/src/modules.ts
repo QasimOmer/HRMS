@@ -4,7 +4,7 @@ import { PERMISSION_INFO, type Permission } from './permissions';
  * Sellable feature modules. A company only gets the modules its plan includes; everything else is core
  * (dashboard, employees & org structure, access & roles, settings, calendar & holidays, notifications).
  */
-export const MODULES = ['ATTENDANCE', 'LEAVE', 'PAYROLL', 'PERFORMANCE', 'COMPLIANCE', 'COMMUNITY', 'BIOMETRIC'] as const;
+export const MODULES = ['ATTENDANCE', 'LEAVE', 'PAYROLL', 'PERFORMANCE', 'COMPLIANCE', 'COMMUNITY', 'BIOMETRIC', 'HR_LETTERS'] as const;
 export type Module = (typeof MODULES)[number];
 
 export const MODULE_INFO: Record<Module, { label: string; description: string }> = {
@@ -15,6 +15,7 @@ export const MODULE_INFO: Record<Module, { label: string; description: string }>
   COMPLIANCE: { label: 'Compliance', description: 'Policies, anonymous complaints, queries and surveys.' },
   COMMUNITY: { label: 'Community', description: 'Feed, announcements, birthdays and guidelines.' },
   BIOMETRIC: { label: 'Biometric devices', description: 'ZKTeco / Hikvision device integration and punch import.' },
+  HR_LETTERS: { label: 'HR letters & emails', description: 'Letter and email templates; issue official letters as PDF, emailed to the employee.' },
 };
 
 /** Which module a permission belongs to (permissions not listed are core). */
@@ -23,6 +24,7 @@ const GROUP_MODULE: Record<string, Module> = {
   Performance: 'PERFORMANCE',
   Compliance: 'COMPLIANCE',
   Community: 'COMMUNITY',
+  'HR letters': 'HR_LETTERS',
 };
 
 export function permissionModule(p: Permission): Module | null {

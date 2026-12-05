@@ -52,7 +52,6 @@ function DepartmentDialog({ dept, open, onOpenChange }: { dept?: Department; ope
           </Select>
         )}</Field>
         <div className="flex flex-col gap-2">
-          <Checkbox label="Food allowance enabled (D4)" {...form.register('foodAllowanceEnabled')} />
           <Checkbox label="Paid overtime compensation available (C2)" {...form.register('paidOvertimeEnabled')} />
           <Checkbox label="Active" {...form.register('isActive')} />
         </div>
@@ -151,7 +150,7 @@ export default function DepartmentsPage() {
           <Card>
             <CardHeader
               title={`${current.name} (${current.code})`}
-              description={`Head: ${current.headName ?? 'not set'} · ${current.foodAllowanceEnabled ? 'Food allowance on' : 'No food allowance'} · ${current.paidOvertimeEnabled ? 'Paid overtime' : 'No paid overtime'}`}
+              description={`Head: ${current.headName ?? 'not set'} · ${current.medicalAllowanceEnabled ? `Medical allowance ${current.medicalAllowanceAmount}/month` : 'No medical allowance'} · ${current.paidOvertimeEnabled ? 'Paid overtime' : 'No paid overtime'}`}
               action={
                 <div className="flex gap-2">
                   <Button size="sm" variant="outline" onClick={() => setDeptDialog({ open: true, dept: current })}><Pencil className="h-3.5 w-3.5" /> Edit</Button>

@@ -7,6 +7,8 @@ import { hours, money, monthLabel } from '@/lib/format';
 import { Button } from './ui/button';
 import { Badge } from './ui/display';
 
+/** Food / travel allowance worked out by payroll (only for allowances the employee is eligible for). */
+export interface AllowanceDetail { code: 'FOOD' | 'TRAVEL'; label: string; dailyRate: number; officeDays: number; payableDays: number; amount: number; minWorkedMinutes: number; excludeEarlyLeave: boolean }
 export interface PayslipLine { kind: 'EARNING' | 'ALLOWANCE' | 'BONUS' | 'DEDUCTION'; code: string; label: string; amount: number; manual?: boolean }
 export interface Payslip {
   id: string;
@@ -20,7 +22,7 @@ export interface Payslip {
   gross: number;
   net: number;
   lines: PayslipLine[];
-  snapshot: { fullName?: string; employeeCode?: string; designation?: string; departmentName?: string; level?: string; foodDays?: number; lateMinutes?: number; provisional?: boolean };
+  snapshot: { fullName?: string; employeeCode?: string; designation?: string; departmentName?: string; level?: string; foodDays?: number; lateMinutes?: number; provisional?: boolean; allowances?: AllowanceDetail[] };
 }
 
 /** Web view of a salary slip (D1) with PDF download. */
@@ -61,6 +63,38 @@ export function PayslipView({ slip, currency, onRemoveLine }: { slip: Payslip; c
           <p className="mt-2 flex justify-between border-t pt-2 text-sm font-semibold"><span>Total deductions</span><span className="tabular-nums">{money(slip.totalDeductions, currency)}</span></p>
         </section>
       </div>
+      {!!s.allowances?.length && (
+        <section aria-label="Food and travel allowances">
+          <h3 className="mb-1 text-xs font-semibold tracking-wide text-muted-foreground uppercase">Food & travel allowances</h3>
+          <div className="overflow-x-auto rounded-md border">
+            <table className="w-full text-sm">
+              <thead className="bg-muted/40 text-xs text-muted-foreground">
+                <tr>
+                  <th className="px-3 py-2 text-left font-medium">Allowance</th>
+                  <th className="px-3 py-2 text-right font-medium">Rate per office day</th>
+                  <th className="px-3 py-2 text-right font-medium">Office days</th>
+                  <th className="px-3 py-2 text-right font-medium">Qualifying days</th>
+                  <th className="px-3 py-2 text-right font-medium">Amount</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {s.allowances.map((a) => (
+                  <tr key={a.code}>
+                    <td className="px-3 py-2">{a.label}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">{money(a.dailyRate, currency)}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">{a.officeDays}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">{a.payableDays}</td>
+                    <td className="px-3 py-2 text-right font-medium tabular-nums">{money(a.amount, currency)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="mt-1.5 text-xs text-muted-foreground">
+            {s.allowances.map((a) => `${a.label}: office days with at least ${hours(a.minWorkedMinutes)} worked${a.excludeEarlyLeave ? ', not leaving early' : ''}`).join(' · ')}. Work-from-home days do not qualify. Already included in earnings above.
+          </p>
+        </section>
+      )}
       <div className="flex items-center justify-between rounded-md bg-primary px-4 py-3 text-primary-foreground">
         <span className="font-medium">Net pay</span>
         <span className="text-xl font-semibold tabular-nums">{money(slip.net, currency)}</span>

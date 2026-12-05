@@ -52,6 +52,10 @@ export const PERMISSIONS = {
   LEAVE_MANAGE: 'leave.manage',
   HOLIDAYS_MANAGE: 'holidays.manage',
   CALENDAR_MANAGE: 'calendar.manage',
+  /** Late attendance: see everyone's late days, issue warnings and notices, retry emails. */
+  ATTENDANCE_LATE_MANAGE: 'attendance.late.manage',
+  /** Approve or reject salary deductions proposed for repeated late attendance. */
+  ATTENDANCE_LATE_DEDUCTIONS: 'attendance.late.deductions',
 
   // Payroll (D)
   PAYROLL_READ_ALL: 'payroll.read.all',
@@ -61,6 +65,10 @@ export const PERMISSIONS = {
   LOANS_MANAGE: 'loans.manage',
   MEDICAL_MANAGE: 'medical.manage',
   FOOD_ALLOWANCE_MANAGE: 'food_allowance.manage',
+  /** Company financial reports: payroll costs, allowances, claims, loans, deductions, revenue and net income. */
+  FINANCE_READ: 'finance.read',
+  /** Record other company income and expenses. */
+  FINANCE_MANAGE: 'finance.manage',
 
   // Performance (E)
   KPI_APPROVE_TL: 'kpi.approve.tl',
@@ -81,6 +89,12 @@ export const PERMISSIONS = {
   COMMUNITY_MODERATE: 'community.moderate',
   COMMUNITY_POSTING_MANAGE: 'community.posting.manage',
   ANNOUNCEMENTS_PUBLISH: 'announcements.publish',
+
+  // HR letters & emails (plan module HR_LETTERS)
+  /** Issue and send official letters to employees, and see the company's issued-letter register. */
+  LETTERS_ISSUE: 'letters.issue',
+  /** Edit the company's letter and email templates. */
+  LETTERS_TEMPLATES_MANAGE: 'letters.templates.manage',
 
   // Reports
   REPORTS_READ: 'reports.read',
@@ -103,18 +117,20 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     P.RESIGNATION_APPROVE_HR, P.HEADCOUNT_READ,
     P.ATTENDANCE_READ_ALL, P.ATTENDANCE_MANAGE, P.ATTENDANCE_CORRECTION_APPROVE_HR,
     P.COMPENSATION_APPROVE_HR, P.LEAVE_APPROVE_HR, P.LEAVE_MANAGE, P.HOLIDAYS_MANAGE, P.CALENDAR_MANAGE,
+    P.ATTENDANCE_LATE_MANAGE, P.ATTENDANCE_LATE_DEDUCTIONS,
     P.PAYROLL_READ_ALL, P.PAYROLL_PROCESS, P.PAYROLL_APPROVE_HR, P.LOANS_MANAGE, P.MEDICAL_MANAGE,
-    P.FOOD_ALLOWANCE_MANAGE,
+    P.FOOD_ALLOWANCE_MANAGE, P.FINANCE_READ,
     P.KPI_APPROVE_HR, P.KPI_TARGETS_MANAGE, P.INCENTIVES_MANAGE,
     P.POLICIES_MANAGE, P.GUIDELINES_MANAGE, P.COMPLAINTS_MANAGE, P.QUERIES_READ_ALL, P.SURVEYS_MANAGE,
     P.COMMUNITY_MODERATE, P.COMMUNITY_POSTING_MANAGE, P.ANNOUNCEMENTS_PUBLISH,
+    P.LETTERS_ISSUE, P.LETTERS_TEMPLATES_MANAGE,
     P.REPORTS_READ,
   ],
   OPERATIONS: [
     P.USERS_MANAGE_ACCESS, P.EMPLOYEES_READ_ALL, P.HEADCOUNT_READ, P.DIRECTORY_SETTINGS,
     P.ATTENDANCE_READ_ALL, P.ATTENDANCE_MANAGE,
-    P.PAYROLL_READ_ALL, P.PAYROLL_PROCESS, P.PAYROLL_APPROVE_OPS, P.LOANS_MANAGE, P.FOOD_ALLOWANCE_MANAGE,
-    P.COMMUNITY_POSTING_MANAGE, P.REPORTS_READ,
+    P.PAYROLL_READ_ALL, P.PAYROLL_PROCESS, P.PAYROLL_APPROVE_OPS, P.LOANS_MANAGE, P.FOOD_ALLOWANCE_MANAGE, P.FINANCE_READ, P.FINANCE_MANAGE,
+    P.COMMUNITY_POSTING_MANAGE, P.LETTERS_ISSUE, P.LETTERS_TEMPLATES_MANAGE, P.REPORTS_READ,
   ],
   TEAM_LEAD: [
     P.EMPLOYEES_READ_TEAM, P.TEAMS_MANAGE_OWN, P.RESIGNATION_APPROVE_TL,
@@ -168,6 +184,8 @@ export const PERMISSION_INFO: Record<Permission, { group: string; label: string;
   'leave.manage': { group: 'Attendance & leave', label: 'Leave settings', description: 'Leave types, yearly allowance, carry-forward and balance adjustments.' },
   'holidays.manage': { group: 'Attendance & leave', label: 'Manage holidays', description: 'Add public and company holidays.' },
   'calendar.manage': { group: 'Attendance & leave', label: 'Manage calendar', description: 'Add company and department events.' },
+  'attendance.late.manage': { group: 'Attendance & leave', label: 'Manage late attendance', description: 'See everyone’s late days, issue warnings and official notices, and resend failed emails.' },
+  'attendance.late.deductions': { group: 'Attendance & leave', label: 'Approve late deductions', description: 'Approve or reject salary deductions proposed for repeated late attendance.' },
 
   'payroll.read.all': { group: 'Payroll', label: 'View payroll', description: 'See payroll runs and everyone’s salary slips.' },
   'payroll.process': { group: 'Payroll', label: 'Process payroll', description: 'Run, adjust, submit and reopen monthly payroll.' },
@@ -175,7 +193,9 @@ export const PERMISSION_INFO: Record<Permission, { group: string; label: string;
   'payroll.approve.ops': { group: 'Payroll', label: 'Approve payroll (Operations)', description: 'Final approval before salary slips are released.' },
   'loans.manage': { group: 'Payroll', label: 'Manage loans', description: 'Record loans, approve loan requests and log repayments.' },
   'medical.manage': { group: 'Payroll', label: 'Manage medical claims', description: 'Review and approve medical claims.' },
-  'food_allowance.manage': { group: 'Payroll', label: 'Food allowance rules', description: 'Set food allowance amount and required hours per department.' },
+  'food_allowance.manage': { group: 'Payroll', label: 'Allowance settings', description: 'Set the company-wide food and travel allowances and the medical allowance per department.' },
+  'finance.read': { group: 'Payroll', label: 'View financial reports', description: 'See payroll costs, allowances, medical claims, loans, deductions, revenue and net income for the whole company.' },
+  'finance.manage': { group: 'Payroll', label: 'Record company income & expenses', description: 'Add or remove other company income and expense entries used in the financial reports.' },
 
   'kpi.approve.tl': { group: 'Performance', label: 'Review KPIs (Team Lead)', description: 'Review team KPI submissions and add remarks.' },
   'kpi.approve.hr': { group: 'Performance', label: 'Approve KPIs (HR)', description: 'Final approval of KPI submissions.' },
@@ -194,6 +214,8 @@ export const PERMISSION_INFO: Record<Permission, { group: string; label: string;
   'community.posting.manage': { group: 'Community', label: 'Control posting', description: 'Decide who may post and switch engagement features on or off.' },
   'announcements.publish': { group: 'Community', label: 'Publish announcements', description: 'Post official announcements to the feed and dashboards.' },
 
+  'letters.issue': { group: 'HR letters', label: 'Issue official letters', description: 'Issue letters from templates as PDF, email them to the employee and see all issued letters.' },
+  'letters.templates.manage': { group: 'HR letters', label: 'Edit letter templates', description: "Customise the company's letter and email templates." },
   'reports.read': { group: 'Reports', label: 'View reports', description: 'See company-wide reports and statistics.' },
   'sales.revenue.read': { group: 'Performance', label: 'View sales revenue', description: 'See sales revenue, sales reports and exports. People in the Sales department see them without this.' },
 };

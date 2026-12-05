@@ -8,6 +8,8 @@ import {
   adminSetPasswordSchema,
   canAssignRole,
   pagination,
+  permissionAllowed,
+  type Permission,
   rolePermissionsSchema,
   setUserRolesSchema,
   setUserStatusSchema,
@@ -99,19 +101,8 @@ export class AccessController {
   @RequireAny(P.USERS_MANAGE_ACCESS)
   @Audit('access.roles_changed', 'user')
   async setRoles(@Param('id', ParseUUIDPipe) id: string, @Body(zp(setUserRolesSchema)) body: z.infer<typeof setUserRolesSchema>) {
-    const tx = this.db.tx;
-    const actor = currentUser();
-    const target = await this.targetUser(id);
-    const next = [...new Set<Role>([...body.roles, 'EMPLOYEE'])];
-    const changed = [...next.filter((r) => !target.roles.includes(r)), ...target.roles.filter((r) => !next.includes(r))];
-    if (changed.some((r) => !canAssignRole(actor.roles, r))) throw forbidden('You cannot grant or revoke that role');
-    if (target.roles.includes('SUPER_ADMIN') && !next.includes('SUPER_ADMIN')) {
-      const [{ n }] = (await tx.select({ n: sql<number>`count(*)::int` }).from(userRoles).where(eq(userRoles.role, 'SUPER_ADMIN'))) as [{ n: number }];
-      if (n <= 1) throw badRequest('There must be at least one Company Admin');
-    }
-    await tx.delete(userRoles).where(eq(userRoles.userId, id));
-    await tx.insert(userRoles).values(next.map((role) => ({ tenantId: actor.tenantId, userId: id, role })));
-    return { id, roles: next };
+    await this.targetUser(id);
+    return { id, roles: await this.access.assignRoles(id, body.roles) };
   }
 
   @Patch('users/:id/status')
@@ -181,15 +172,21 @@ export class AccessController {
     if (role === 'SUPER_ADMIN') throw badRequest('The Company Admin always has full access');
     const actor = currentUser();
     this.access.forgetAll();
-    // Nobody can grant a permission they don't hold themselves (prevents privilege escalation).
-    const missing = body.permissions.filter((p) => !actor.permissions.has(p as never));
-    if (missing.length) throw forbidden(`You cannot grant permissions you don't have: ${missing.join(', ')}`);
     const tx = this.db.tx;
+    // Permissions of modules outside the company's plan are not edited here: they stay exactly as stored and only take
+    // effect once the plan includes the module (so saving a role never fails on, or slips in, a module you don't have).
+    const inPlan = (p: string) => permissionAllowed(p as Permission, actor.modules);
+    const kept = (await tx.select({ permission: rolePermissions.permission }).from(rolePermissions).where(eq(rolePermissions.role, role))).map((r) => r.permission).filter((p) => !inPlan(p));
+    const requested = [...new Set(body.permissions.filter(inPlan))];
+    // Nobody can grant a permission they don't hold themselves (prevents privilege escalation).
+    const missing = requested.filter((p) => !actor.permissions.has(p as never));
+    if (missing.length) throw forbidden(`You cannot grant permissions you don't have: ${missing.join(', ')}`);
+    const next = [...requested, ...kept];
     await tx.delete(rolePermissions).where(eq(rolePermissions.role, role));
-    if (body.permissions.length) {
-      await tx.insert(rolePermissions).values(body.permissions.map((permission) => ({ tenantId: actor.tenantId, role, permission })));
+    if (next.length) {
+      await tx.insert(rolePermissions).values(next.map((permission) => ({ tenantId: actor.tenantId, role, permission })));
     }
-    return { role, permissions: body.permissions };
+    return { role, permissions: next };
   }
 
   /** F5 – audit trail browser. */

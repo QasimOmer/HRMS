@@ -157,3 +157,18 @@ describe('computeDay', () => {
     expect(r.workedMinutes).toBe(480);
   });
 });
+
+describe('single punch on a day off', () => {
+  it('a lone check-in on approved leave, a holiday or a weekly off keeps that status and is not late', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { computeDay } = require('./attendance.logic') as typeof import('./attendance.logic');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { zonedInstant } = require('../../common/tz') as typeof import('../../common/tz');
+    const tz = 'Asia/Karachi';
+    const base = { date: '2026-11-09', tz, schedule: { startTime: '09:00', endTime: '17:00', breakMinutes: 60, workingDays: [1, 2, 3, 4, 5] }, punches: [{ at: zonedInstant('2026-11-09', '10:00', tz), type: 'IN' as const, source: 'DEVICE' as const }], isHoliday: false, leave: 'NONE' as const, compensationHalfDay: false, overtimeThresholdMinutes: 30, isFuture: false };
+    expect(computeDay({ ...base, leave: 'FULL' })).toMatchObject({ status: 'ON_LEAVE', lateMinutes: 0 });
+    expect(computeDay({ ...base, isHoliday: true })).toMatchObject({ status: 'HOLIDAY', lateMinutes: 0 });
+    expect(computeDay({ ...base, date: '2026-11-07', punches: [{ ...base.punches[0]!, at: zonedInstant('2026-11-07', '10:00', tz) }] })).toMatchObject({ status: 'WEEKEND', lateMinutes: 0 });
+    expect(computeDay(base)).toMatchObject({ status: 'LATE', lateMinutes: 60 });
+  });
+});

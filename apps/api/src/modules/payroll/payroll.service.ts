@@ -10,11 +10,11 @@ import {
   compensationRequests,
   departments,
   employees,
-  foodAllowanceRules,
   holidays,
   incentives,
   levels,
   loanRepayments,
+  lateDeductions,
   loans,
   medicalClaims,
   payrollRuns,
@@ -22,9 +22,11 @@ import {
   salaryComponents,
   type PayslipLine,
 } from '../../db/schema';
+import { LateService } from '../attendance/late.service';
 import { AttendanceService } from '../attendance/attendance.service';
 import { scheduledNetMinutes } from '../attendance/attendance.logic';
 import { calcPayslip } from './payroll.logic';
+import { allowanceSettings, serviceMonths } from '@hrms/shared';
 
 @Injectable()
 export class PayrollService {
@@ -50,7 +52,15 @@ export class PayrollService {
     const today = todayIn(t.timezone);
 
     const emps = await tx
-      .select({ e: employees, departmentName: departments.name, levelCode: levels.code, levelTitle: levels.title, foodEnabled: departments.foodAllowanceEnabled })
+      .select({
+        e: employees,
+        departmentName: departments.name,
+        levelCode: levels.code,
+        levelTitle: levels.title,
+        medEnabled: departments.medicalAllowanceEnabled,
+        medAmount: departments.medicalAllowanceAmount,
+        medMinMonths: departments.medicalAllowanceMinMonths,
+      })
       .from(employees)
       .innerJoin(departments, eq(departments.id, employees.departmentId))
       .innerJoin(levels, eq(levels.id, employees.levelId))
@@ -58,16 +68,18 @@ export class PayrollService {
 
     const existing = await tx.select().from(payslips).where(eq(payslips.payrollRunId, runId));
     const comps = await tx.select().from(salaryComponents).where(eq(salaryComponents.isActive, true));
-    const rules = await tx.select().from(foodAllowanceRules).where(eq(foodAllowanceRules.isActive, true));
+    // D4: one company-wide food and travel allowance (office days only).
+    const allowances = allowanceSettings(t.settings.allowances);
     const hols = await tx.select().from(holidays).where(and(gte(holidays.date, from), lte(holidays.date, to)));
 
     let totalGross = 0;
     let totalNet = 0;
-    for (const { e, departmentName, levelCode, levelTitle, foodEnabled } of emps) {
-      const schedule = await this.attendance.scheduleFor(e.id);
-      const dayNet = scheduledNetMinutes(schedule);
+    for (const { e, departmentName, levelCode, levelTitle, medEnabled, medAmount, medMinMonths } of emps) {
+      // Each day uses the shift assigned on that day (a mid-month shift change splits the month).
+      const shiftOn = await this.attendance.shiftResolver(e.id);
+      const dayNet = (d: string) => scheduledNetMinutes(shiftOn(d));
       const holidaySet = new Set(hols.filter((h) => !h.departmentId || h.departmentId === e.departmentId).map((h) => h.date));
-      const workingDays = eachDay(from, to).filter((d) => schedule.workingDays.includes(dayOfWeek(d)) && !holidaySet.has(d));
+      const workingDays = eachDay(from, to).filter((d) => shiftOn(d).workingDays.includes(dayOfWeek(d)) && !holidaySet.has(d));
       const employedDays = workingDays.filter((d) => d >= e.joiningDate && (!e.exitDate || d <= e.exitDate));
 
       const days = await tx.select().from(attendanceDays).where(and(eq(attendanceDays.employeeId, e.id), gte(attendanceDays.date, from), lte(attendanceDays.date, to)));
@@ -87,15 +99,17 @@ export class PayrollService {
       for (const d of employedDays) {
         const rec = byDate.get(d);
         if (!rec) {
-          payable += d > today ? dayNet : 0; // future days projected as worked; missing past days unpaid
+          payable += d > today ? dayNet(d) : 0; // future days projected as worked; missing past days unpaid
           continue;
         }
-        const credited = unpaidLeaveDates.has(d) ? 0 : Math.max(0, dayNet - rec.scheduledMinutes);
+        const credited = unpaidLeaveDates.has(d) ? 0 : Math.max(0, dayNet(d) - rec.scheduledMinutes);
         payable += Math.min(rec.workedMinutes, rec.scheduledMinutes) + credited;
       }
 
+      const minutesOf = (ds: string[]) => ds.reduce((a, d) => a + dayNet(d), 0);
       const myComps = comps.filter((c) => (!c.employeeId && !c.departmentId) || c.employeeId === e.id || (!c.employeeId && c.departmentId === e.departmentId));
-      const rule = foodEnabled ? rules.find((r) => r.departmentId === e.departmentId) : undefined;
+      // Medical allowance: the department offers it and the person has the required months of service by month end.
+      const medicalAllowance = medEnabled && medAmount > 0 && serviceMonths(e.joiningDate, to) >= medMinMonths ? medAmount : 0;
       const paidOt = await tx
         .select({ m: sql<number>`coalesce(sum(${compensationRequests.minutes}), 0)::int` })
         .from(compensationRequests)
@@ -108,6 +122,7 @@ export class PayrollService {
         .select()
         .from(medicalClaims)
         .where(and(eq(medicalClaims.employeeId, e.id), eq(medicalClaims.status, 'APPROVED'), or(isNull(medicalClaims.payrollRunId), eq(medicalClaims.payrollRunId, runId))));
+      const lateDeds = await tx.select({ id: lateDeductions.id, amount: lateDeductions.amount }).from(lateDeductions).where(LateService.payrollSelect(e.id, run.period, runId));
       const activeLoans = await tx.select().from(loans).where(and(eq(loans.employeeId, e.id), eq(loans.status, 'ACTIVE'), lte(loans.startPeriod, run.period)));
       const loanInputs = [];
       for (const l of activeLoans) loanInputs.push({ id: l.id, installment: l.installment, outstanding: await this.loanOutstanding(l.id) });
@@ -116,16 +131,18 @@ export class PayrollService {
       const manual = (prev?.lines ?? []).filter((l) => l.manual);
       const r = calcPayslip({
         basicSalary: e.basicSalary,
-        fullMonthMinutes: workingDays.length * dayNet,
-        employedMinutes: employedDays.length * dayNet,
+        fullMonthMinutes: minutesOf(workingDays),
+        employedMinutes: minutesOf(employedDays),
         payableMinutes: payable,
         workingHoursBased: t.settings.payrollWorkingHoursBased,
         components: myComps,
-        food: rule ? { rule, days } : null,
+        dailyAllowances: { food: allowances.food, travel: allowances.travel, days, remote: e.workArrangement === 'REMOTE' },
+        medicalAllowance,
         paidOvertimeMinutes: paidOt[0]?.m ?? 0,
         incentives: incs.map((i) => ({ id: i.id, amount: i.amount, label: `Incentive (${i.period})` })),
         medical: meds.map((m) => ({ id: m.id, amount: m.approvedAmount ?? m.amount })),
         loans: loanInputs,
+        lateDeductions: lateDeds,
         manual,
       });
       const snapshot = {
@@ -133,20 +150,25 @@ export class PayrollService {
         fullName: e.fullName,
         designation: e.designation,
         departmentName,
+        departmentId: e.departmentId,
         level: `${levelCode} – ${levelTitle}`,
         joiningDate: e.joiningDate, // CNIC deliberately not copied into payslips (SEC-05)
         lateMinutes: days.reduce((a, d) => a + d.lateMinutes, 0), // ATT-03: monthly late total
         workingDays: workingDays.length,
         employedDays: employedDays.length,
         foodDays: r.foodDays,
+        travelDays: r.travelDays,
+        allowances: r.allowances,
+        workArrangement: e.workArrangement,
         loanDeductions: r.loanDeductions,
         incentiveIds: incs.map((i) => i.id),
         medicalClaimIds: meds.map((m) => m.id),
+        lateDeductionIds: lateDeds.map((d) => d.id),
         provisional: to >= today,
       };
       const values = {
         basicSalary: e.basicSalary,
-        scheduledMinutes: employedDays.length * dayNet,
+        scheduledMinutes: minutesOf(employedDays),
         payableMinutes: payable,
         earnedBasic: r.earnedBasic,
         totalAllowances: r.totalAllowances,
@@ -211,13 +233,15 @@ export class PayrollService {
     const slips = await tx.select().from(payslips).where(eq(payslips.payrollRunId, runId));
     const { to } = monthRange(run.period);
     for (const s of slips) {
-      const snap = s.snapshot as { loanDeductions?: { loanId: string; amount: number }[]; incentiveIds?: string[]; medicalClaimIds?: string[] };
+      const snap = s.snapshot as { loanDeductions?: { loanId: string; amount: number }[]; incentiveIds?: string[]; medicalClaimIds?: string[]; lateDeductionIds?: string[] };
       for (const ld of snap.loanDeductions ?? []) {
         await tx.insert(loanRepayments).values({ tenantId: run.tenantId, loanId: ld.loanId, amount: ld.amount, paidOn: to, source: 'PAYROLL', payrollRunId: runId });
         if ((await this.loanOutstanding(ld.loanId)) <= 0) await tx.update(loans).set({ status: 'CLOSED' }).where(eq(loans.id, ld.loanId));
       }
       if (snap.incentiveIds?.length) await tx.update(incentives).set({ status: 'PAID', payrollRunId: runId }).where(inArray(incentives.id, snap.incentiveIds));
       if (snap.medicalClaimIds?.length) await tx.update(medicalClaims).set({ payrollRunId: runId }).where(inArray(medicalClaims.id, snap.medicalClaimIds));
+      // Approved late attendance deductions on this run's slips are now processed (they won't be deducted again).
+      if (snap.lateDeductionIds?.length) await tx.update(lateDeductions).set({ status: 'PROCESSED', payrollRunId: runId, processedAt: new Date() }).where(and(inArray(lateDeductions.id, snap.lateDeductionIds), eq(lateDeductions.status, 'APPROVED')));
       await tx
         .update(compensationRequests)
         .set({ payrollRunId: runId })

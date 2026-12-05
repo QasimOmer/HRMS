@@ -37,7 +37,7 @@ export async function salesAccess(tx: Tx, user: AuthUser = currentUser()): Promi
   return { allowed: false, via: null };
 }
 
-/** Sales revenue figures for a month: totals, per person and a 6-month trend. */
+/** Revenue figures for a month (approved KPI results only): totals, per person and a 6-month trend. */
 export async function salesSummary(tx: Tx, period: string) {
   const achievedSql = (status: string) =>
     sql<number>`coalesce((select sum(s.achieved_value) from kpi_submissions s where s.target_id = ${kpiTargets.id} and s.status = ${status}), 0)::float`;
@@ -56,7 +56,26 @@ export async function salesSummary(tx: Tx, period: string) {
     .innerJoin(departments, eq(departments.id, employees.departmentId))
     .where(and(eq(kpiTargets.period, period), REVENUE_METRIC))
     .groupBy(employees.id, employees.employeeCode, employees.fullName, departments.name);
-  const byEmployee = rows
+  // Revenue results submitted without a target count too (approved only; pending shown separately), so this page and
+  // the financial reports always show the same recognised revenue.
+  const untargeted = (
+    await tx.execute(sql`
+      select e.id as "employeeId", e.employee_code as "employeeCode", e.full_name as "fullName", d.name as "departmentName",
+        coalesce(sum(s.achieved_value) filter (where s.status = 'APPROVED'), 0)::float as achieved,
+        coalesce(sum(s.achieved_value) filter (where s.status = 'PENDING'), 0)::float as pending
+      from kpi_submissions s join employees e on e.id = s.employee_id join departments d on d.id = e.department_id
+      where s.target_id is null and s.period = ${period} and (s.metric ilike '%revenue%' or s.metric ilike '%sales%')
+      group by e.id, e.employee_code, e.full_name, d.name`)
+  ).rows as { employeeId: string; employeeCode: string; fullName: string; departmentName: string; achieved: number; pending: number }[];
+  const merged = new Map(rows.map((r) => [r.employeeId, { ...r }]));
+  for (const u of untargeted) {
+    const cur = merged.get(u.employeeId);
+    if (cur) {
+      cur.achieved = round2(cur.achieved + u.achieved);
+      cur.pending = round2(cur.pending + u.pending);
+    } else merged.set(u.employeeId, { ...u, target: 0 });
+  }
+  const byEmployee = [...merged.values()]
     .map((r) => ({ ...r, progress: r.target > 0 ? round2((r.achieved / r.target) * 100) : null }))
     .sort((a, b) => b.achieved - a.achieved || a.fullName.localeCompare(b.fullName));
   const trend = (
@@ -64,8 +83,8 @@ export async function salesSummary(tx: Tx, period: string) {
       with months as (select to_char(m, 'YYYY-MM') as period from generate_series(to_date(${period}, 'YYYY-MM') - interval '5 months', to_date(${period}, 'YYYY-MM'), interval '1 month') m)
       select months.period,
         coalesce((select sum(t.target_value) from kpi_targets t where t.period = months.period and (t.metric ilike '%revenue%' or t.metric ilike '%sales%')), 0)::float as target,
-        coalesce((select sum(s.achieved_value) from kpi_submissions s join kpi_targets t on t.id = s.target_id
-          where t.period = months.period and s.status = 'APPROVED' and (t.metric ilike '%revenue%' or t.metric ilike '%sales%')), 0)::float as achieved
+        coalesce((select sum(s.achieved_value) from kpi_submissions s left join kpi_targets t on t.id = s.target_id
+          where s.period = months.period and s.status = 'APPROVED' and (coalesce(t.metric, s.metric) ilike '%revenue%' or coalesce(t.metric, s.metric) ilike '%sales%')), 0)::float as achieved
       from months order by months.period`)
   ).rows as { period: string; target: number; achieved: number }[];
   const [inc] = (
@@ -95,7 +114,7 @@ export class SalesController {
 
   private async assertAccess() {
     const a = await salesAccess(this.db.tx);
-    if (!a.allowed) throw forbidden('Sales revenue is only available to the Sales department and people given "View sales revenue".');
+    if (!a.allowed) throw forbidden('Revenue is only available to the Sales department and people given "View sales revenue".');
   }
 
   private async period(q: { period?: string }) {
@@ -123,7 +142,7 @@ export class SalesController {
         ['Period', 'Employee ID', 'Name', 'Department', 'Target', 'Achieved (approved)', 'Pending', 'Progress %'],
         ...s.byEmployee.map((r) => [s.period, r.employeeCode, r.fullName, r.departmentName, r.target, r.achieved, r.pending, r.progress ?? '']),
       ],
-      `sales-revenue-${s.period}.csv`,
+      `revenue-${s.period}.csv`,
     );
   }
 }

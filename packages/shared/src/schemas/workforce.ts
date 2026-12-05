@@ -2,14 +2,24 @@ import { z } from 'zod';
 import { COMPENSATION_TYPES, PUNCH_TYPES } from '../enums';
 import { isoDate, isoDateTime, optionalText, period, time, trimmed, uuid } from './common';
 
-export const workScheduleSchema = z.object({
-  name: trimmed(2, 80),
-  startTime: time,
-  endTime: time,
-  breakMinutes: z.coerce.number().int().min(0).max(240),
-  workingDays: z.array(z.number().int().min(0).max(6)).min(1), // 0 = Sunday
-  isDefault: z.boolean().default(false),
+export const workScheduleSchema = z
+  .object({
+    name: trimmed(2, 80),
+    startTime: time,
+    endTime: time,
+    breakMinutes: z.coerce.number().int().min(0).max(240),
+    workingDays: z.array(z.number().int().min(0).max(6)).min(1), // 0 = Sunday
+    isDefault: z.boolean().default(false),
+    /** Inactive shifts can't be assigned to employees (they stay on past records). */
+    isActive: z.boolean().default(true),
+  })
+  .refine((s) => s.isActive || !s.isDefault, { message: 'The default shift must be active', path: ['isActive'] });
+
+/** HR assigns an employee's shift. It applies from today; earlier days keep the shift they were worked on. */
+export const shiftAssignmentSchema = z.object({
+  workScheduleId: z.uuid({ error: 'Select a shift' }),
 });
+export type ShiftAssignmentInput = z.infer<typeof shiftAssignmentSchema>;
 export type WorkScheduleInput = z.infer<typeof workScheduleSchema>;
 
 /** BIO-02: device registration. ZKTeco ADMS devices are identified by serial number. */

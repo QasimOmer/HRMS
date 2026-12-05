@@ -119,6 +119,38 @@ export const QUALIFICATION_LABELS: Record<(typeof QUALIFICATION_LEVELS)[number],
   OTHER: 'Other',
 };
 
+/** Higher number = higher qualification; used to list the highest / latest qualification first. */
+export const QUALIFICATION_RANK: Record<(typeof QUALIFICATION_LEVELS)[number], number> = {
+  PHD: 100,
+  MPHIL: 90,
+  MASTERS: 80,
+  BACHELORS: 70,
+  DIPLOMA: 60,
+  A_LEVEL: 50,
+  INTERMEDIATE: 50,
+  O_LEVEL: 40,
+  MATRIC: 40,
+  CERTIFICATE: 20,
+  OTHER: 10,
+};
+
+/** Highest qualification first; for the same level, the most recent (in progress, then latest completion) first. */
+export function compareEducation(
+  a: { qualificationLevel: string; completionDate?: string | null; currentlyStudying?: boolean | null; startDate?: string | null },
+  b: { qualificationLevel: string; completionDate?: string | null; currentlyStudying?: boolean | null; startDate?: string | null },
+): number {
+  const rank = (x: typeof a) => QUALIFICATION_RANK[x.qualificationLevel as keyof typeof QUALIFICATION_RANK] ?? 0;
+  const end = (x: typeof a) => (x.currentlyStudying ? '9999-12-31' : (x.completionDate ?? x.startDate ?? ''));
+  return rank(b) - rank(a) || end(b).localeCompare(end(a)) || (b.startDate ?? '').localeCompare(a.startDate ?? '');
+}
+
+export const EDUCATION_STATUSES = ['COMPLETED', 'IN_PROGRESS'] as const;
+export const EDUCATION_STATUS_LABELS: Record<(typeof EDUCATION_STATUSES)[number], string> = { COMPLETED: 'Completed', IN_PROGRESS: 'In progress' };
+
+/** Certificates / transcripts: PDF or image, up to this size (the server also checks the content and its own limit). */
+export const RECORD_FILE_TYPES = ['application/pdf', 'image/png', 'image/jpeg', 'image/webp'] as const;
+export const RECORD_FILE_MAX_MB = 10;
+
 export const educationSchema = z
   .object({
     qualificationLevel: z.enum(QUALIFICATION_LEVELS),

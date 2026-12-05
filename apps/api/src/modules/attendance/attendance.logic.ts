@@ -30,6 +30,8 @@ export interface DayInput {
    */
   reducedMinutes?: number;
   overtimeThresholdMinutes: number;
+  /** Minutes after the shift start that are still on time (late attendance settings). Late minutes are stored as measured. */
+  graceMinutes?: number;
   /** Date is today or later – no punches yet doesn't mean absent. */
   isFuture: boolean;
   /**
@@ -49,6 +51,8 @@ export interface DayResult {
   overtimeMinutes: number;
   skippedBreak: boolean;
   earlyLeave: boolean;
+  /** The check-in time comes from an approved / HR correction. */
+  checkInCorrected: boolean;
   status: AttendanceStatus | 'PENDING';
 }
 
@@ -84,6 +88,7 @@ export function computeDay(input: DayInput): DayResult {
     overtimeMinutes: 0,
     skippedBreak: false,
     earlyLeave: false,
+    checkInCorrected: false,
     status: 'ABSENT',
   };
 
@@ -125,14 +130,17 @@ export function computeDay(input: DayInput): DayResult {
   }
 
   if (!checkOut || checkOut <= checkIn) {
-    // Still at work (or a single punch).
-    const late = workingDay ? Math.max(0, localMinutes(checkIn, tz) - timeToMinutes(s.startTime) - reduced) : 0;
-    const isLate = late > 0; // ATT-03: no grace period
+    // Still at work (or a single punch). A punch on a holiday, weekly off or approved full-day leave doesn't make the
+    // day late: the day keeps that status.
+    const offDay = input.isHoliday ? 'HOLIDAY' : input.leave === 'FULL' ? 'ON_LEAVE' : !workingDay ? 'WEEKEND' : null;
+    const late = workingDay && !offDay ? Math.max(0, localMinutes(checkIn, tz) - timeToMinutes(s.startTime) - reduced) : 0;
+    const isLate = late > (input.graceMinutes ?? 0);
     return {
       ...empty,
       checkIn,
+      checkInCorrected: !!corrIn,
       lateMinutes: late,
-      status: input.isFuture ? (isLate ? 'LATE' : 'PRESENT') : 'LATE', // missing check-out = irregular
+      status: offDay ?? (input.isFuture ? (isLate ? 'LATE' : 'PRESENT') : 'LATE'), // missing check-out = irregular
     };
   }
 
@@ -142,8 +150,9 @@ export function computeDay(input: DayInput): DayResult {
 
   const startMin = timeToMinutes(s.startTime);
   const late = workingDay ? Math.max(0, localMinutes(checkIn, tz) - startMin - reduced) : 0;
-  // ATT-03: no grace period – any minute after shift start is late, and the minutes are stored.
-  const isLate = late > 0;
+  // ATT-03: minutes after the shift start are stored as measured; the day is Late once they exceed the company's
+  // grace period (0 by default: any minute is late).
+  const isLate = late > (input.graceMinutes ?? 0);
 
   // Leaving before the scheduled end is fine when the required net minutes were worked
   // (e.g. skipped break → leave early by the break length).
@@ -170,6 +179,7 @@ export function computeDay(input: DayInput): DayResult {
     overtimeMinutes: overtime,
     skippedBreak,
     earlyLeave,
+    checkInCorrected: !!corrIn,
     status,
   };
 }

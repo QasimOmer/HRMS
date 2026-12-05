@@ -2,10 +2,11 @@
 
 import { PERMISSIONS as P } from '@hrms/shared';
 import { ArrowLeft, Banknote, Lock, RefreshCw, Send, Unlock } from 'lucide-react';
-import Link from 'next/link';
+import Link from '@/components/ui/link';
 import { use, useState } from 'react';
 import { DecisionButtons } from '@/components/domain';
 import { PayslipView, type Payslip } from '@/components/payslip-view';
+import { PayslipDeliveriesCard } from '@/components/payslip-deliveries';
 import { Button } from '@/components/ui/button';
 import { Badge, Card, CardBody, CardHeader, ErrorState, PageHeader, Skeleton, Stat, StatusBadge } from '@/components/ui/display';
 import { Field, FormGrid, Input, Select, Textarea } from '@/components/ui/form';
@@ -71,6 +72,7 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
         <Stat label="Total gross" value={money(run.totalGross, currency)} />
         <Stat label="Total net pay" tone="success" value={money(run.totalNet, currency)} />
       </div>
+      <PayslipDeliveriesCard runId={run.id} period={run.period} runStatus={run.status} slipCount={run.payslips.length} />
       <Card className="mb-6">
         <CardHeader title="Salary slips" description="Click a row to view or adjust." />
         <DataTable rows={run.payslips} rowKey={(p) => p.id} onRowClick={(p) => setSlipId(p.id)} columns={[

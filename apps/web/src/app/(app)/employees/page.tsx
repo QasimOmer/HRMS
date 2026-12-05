@@ -18,6 +18,7 @@ import { applyServerErrors, fieldError, useZodForm } from '@/lib/form';
 import { date, money, todayLocal } from '@/lib/format';
 import { useApi } from '@/lib/hooks';
 import type { EmployeeDetail } from '../profile/page';
+import { ShiftSelect } from '@/components/shifts';
 
 function AddEmployeeDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
   const { me } = useAuth();
@@ -41,6 +42,10 @@ function AddEmployeeDialog({ open, onOpenChange }: { open: boolean; onOpenChange
 
   const sendInvite = form.watch('sendInvite') as boolean | undefined;
   const onSubmit = form.handleSubmit(async (v) => {
+    if (!v.workScheduleId) {
+      form.setError('workScheduleId', { message: 'Select a shift' });
+      return;
+    }
     if (!v.sendInvite && !v.password) {
       form.setError('password', { message: 'Set a password, or tick "Email an invitation"' });
       return;
@@ -75,7 +80,7 @@ function AddEmployeeDialog({ open, onOpenChange }: { open: boolean; onOpenChange
         </>
       }
     >
-      <form onSubmit={onSubmit} className="space-y-5" noValidate>
+      <form method="post" onSubmit={onSubmit} className="space-y-5" noValidate>
         <FormGrid>
           <Field label="Full name" required error={fieldError(form, 'fullName')}>{(a) => <Input {...a} {...form.register('fullName')} />}</Field>
           <Field label="Company email" required error={fieldError(form, 'email')} hint={(me?.tenant.emailDomains?.length ?? 0) > 1 ? 'Type the name part, e.g. ali.khan, and pick the domain' : me?.tenant.emailDomain ? 'Type the name part only, e.g. ali.khan' : undefined}>{(a) => <CompanyEmailInput {...a} domain={me?.tenant.emailDomain} domains={me?.tenant.emailDomains} value={form.watch('email') as string | undefined} onChange={(v) => form.setValue('email', v as never, { shouldValidate: form.formState.isSubmitted })} />}</Field>
@@ -97,6 +102,7 @@ function AddEmployeeDialog({ open, onOpenChange }: { open: boolean; onOpenChange
             {(a) => <Input {...a} type="number" min={0} step="100" {...form.register('basicSalary', { setValueAs: (v) => (v === '' ? undefined : Number(v)) })} />}
           </Field>
           <Field label="Joining date" required error={fieldError(form, 'joiningDate')}>{(a) => <Input {...a} type="date" {...form.register('joiningDate')} />}</Field>
+          <Field label="Shift" required error={fieldError(form, 'workScheduleId')} hint="Used for attendance, check-in and payroll">{(a) => <ShiftSelect {...a} {...form.register('workScheduleId', { setValueAs: (v) => (v === '' ? undefined : v) })} />}</Field>
           <Field label="Date of birth" error={fieldError(form, 'dateOfBirth')} hint="Used for birthday wishes (year is never shown)">{(a) => <Input {...a} type="date" {...form.register('dateOfBirth', empty)} />}</Field>
           <Field label="Reporting manager" error={fieldError(form, 'reportingManagerId')}>{(a) => <EmployeeSelect {...a} placeholder="None" value={(form.watch('reportingManagerId') as string | null | undefined) ?? ''} onChange={(e) => form.setValue('reportingManagerId', (e.target.value || undefined) as never, { shouldDirty: true, shouldValidate: true })} />}</Field>
           <Field label="Hierarchy" hint="Position in the org chart">
@@ -201,6 +207,7 @@ export default function EmployeesPage() {
             },
             { key: 'id', header: 'ID', cell: (r) => <span className="font-mono text-xs">{r.employeeCode}</span>, hideOnMobile: true },
             { key: 'role', header: 'Position', cell: (r) => <div><p>{r.designation}</p><p className="text-xs text-muted-foreground">{r.departmentName} · {r.levelCode}</p></div> },
+            { key: 'shift', header: 'Shift', cell: (r) => r.shiftName ?? <span className="text-muted-foreground">Default</span>, hideOnMobile: true },
             { key: 'joined', header: 'Joined', cell: (r) => date(r.joiningDate), hideOnMobile: true },
             ...(can(P.EMPLOYEES_READ_ALL) ? [{ key: 'salary', header: 'Basic salary', cell: (r: EmployeeDetail) => <span className="tabular-nums">{money(r.basicSalary, me?.tenant.currency)}</span>, hideOnMobile: true }] : []),
             { key: 'status', header: 'Status', cell: (r) => <StatusBadge status={r.employmentStatus} /> },

@@ -2,7 +2,7 @@
 
 import { ROLE_LABELS, ROLES, canAssignRole, type Paginated, type Role } from '@hrms/shared';
 import { ExternalLink, KeyRound, Mail, MoreHorizontal, Search, ShieldCheck, UserCheck, UserX } from 'lucide-react';
-import Link from 'next/link';
+import Link from '@/components/ui/link';
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Avatar, Badge, Card, KeyValue, PageHeader, StatusBadge } from '@/components/ui/display';

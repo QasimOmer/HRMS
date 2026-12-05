@@ -15,6 +15,8 @@ export interface Department {
   headEmployeeId: string | null;
   headName: string | null;
   foodAllowanceEnabled: boolean;
+  medicalAllowanceEnabled?: boolean;
+  medicalAllowanceAmount?: number;
   paidOvertimeEnabled: boolean;
   workScheduleId: string | null;
   isActive: boolean;

@@ -3,7 +3,11 @@ import { FilesInterceptor } from '@nestjs/platform-express';
 import {
   PERMISSIONS as P,
   decision,
-  foodAllowanceRuleSchema,
+  allowanceSettings,
+  allowanceSettingsSchema,
+  departmentMedicalAllowanceSchema,
+  type AllowanceSettings,
+  type DepartmentMedicalAllowanceInput,
   loanDecisionSchema,
   loanRepaymentSchema,
   loanRequestSchema,
@@ -13,10 +17,16 @@ import {
   payrollReopenSchema,
   payrollRunSchema,
   payslipAdjustmentSchema,
+  payslipAutomation,
+  payslipGenerateSchema,
+  payslipPreviewSchema,
+  payslipSettingsSchema,
+  payslipTemplate,
   salaryComponentSchema,
   type DecisionInput,
+  type PayslipSettingsInput,
 } from '@hrms/shared';
-import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { config } from '../../config';
 import { currentUser } from '../../common/context';
@@ -33,18 +43,20 @@ import { DbService } from '../../db/db.service';
 import {
   departments,
   employees,
-  foodAllowanceRules,
   loanRepayments,
   loans,
   medicalClaims,
   payrollRuns,
+  payslipDeliveries,
   payslips,
   salaryComponents,
+  tenants,
   type PayslipLine,
   compensationRequests,
   incentives,
 } from '../../db/schema';
 import { PayrollService } from './payroll.service';
+import { PayslipDeliveryService } from './payslip-delivery.service';
 import { renderPayslipPdf } from './payslip.pdf';
 
 const VISIBLE_RUN_STATUSES = ['APPROVED', 'PAID'] as const;
@@ -59,6 +71,7 @@ export class PayrollController {
     private readonly notify: NotificationsService,
     private readonly scope: ScopeService,
     private readonly storage: StorageService,
+    private readonly slips: PayslipDeliveryService,
   ) {}
 
   /* ---------------- Salary components (D1) ---------------- */
@@ -231,6 +244,8 @@ export class PayrollController {
     const run = one(await tx.select().from(payrollRuns).where(eq(payrollRuns.id, id)), 'Payroll run');
     if (run.status !== 'APPROVED') throw badRequest(run.status === 'PAID' ? 'Salaries for this month were already paid; it can no longer be reopened' : 'Only approved payroll can be reopened', 'NOT_LOCKED');
     await this.svc.reopen(id);
+    // Slips already generated/emailed stay on file as history; new ones are made after re-approval.
+    await this.slips.supersede(id);
     await tx.update(payrollRuns).set({ status: 'DRAFT', currentStep: null, reopenedAt: new Date(), reopenReason: body.reason }).where(eq(payrollRuns.id, id));
     await this.notify.notifyPermission(P.PAYROLL_APPROVE_OPS, { type: 'payroll.reopened', title: `Payroll ${run.period} was reopened by HR`, body: body.reason, link: `/payroll/runs/${id}` }, currentUser().userId);
     return { id, status: 'DRAFT' };
@@ -269,9 +284,22 @@ export class PayrollController {
   async myPayslips() {
     const employeeId = this.scope.requireEmployee();
     return this.db.tx
-      .select({ id: payslips.id, period: payslips.period, gross: payslips.gross, net: payslips.net, totalDeductions: payslips.totalDeductions, status: payrollRuns.status })
+      .select({
+        id: payslips.id,
+        period: payslips.period,
+        gross: payslips.gross,
+        net: payslips.net,
+        totalDeductions: payslips.totalDeductions,
+        status: payrollRuns.status,
+        // Payment and email are separate: PAID only once payroll staff confirm the payment.
+        paymentStatus: sql<'PAID' | 'PENDING'>`case when ${payrollRuns.status} = 'PAID' then 'PAID' else 'PENDING' end`,
+        paidAt: payrollRuns.paidAt,
+        emailStatus: payslipDeliveries.emailStatus,
+        emailSentAt: payslipDeliveries.emailSentAt,
+      })
       .from(payslips)
       .innerJoin(payrollRuns, eq(payrollRuns.id, payslips.payrollRunId))
+      .leftJoin(payslipDeliveries, and(eq(payslipDeliveries.payslipId, payslips.id), isNull(payslipDeliveries.supersededAt)))
       .where(and(eq(payslips.employeeId, employeeId), inArray(payrollRuns.status, [...VISIBLE_RUN_STATUSES])))
       .orderBy(desc(payslips.period));
   }
@@ -299,22 +327,113 @@ export class PayrollController {
   @Get('payslips/:id/pdf')
   async pdf(@Param('id', ParseUUIDPipe) id: string) {
     const { p, runStatus } = await this.slipForViewer(id);
-    const t = await tenantInfo(this.db.tx);
     const s = p.snapshot as Record<string, string>;
+    const name = `salary-slip-${p.period}-${s.employeeCode}.pdf`;
+    // A generated slip is served exactly as it was made (its design and figures don't change afterwards).
+    const stored = await this.slips.current(p.id);
+    if (stored?.pdfStatus === 'GENERATED' && stored.pdfFileId) {
+      const f = await this.storage.read(stored.pdfFileId).catch(() => null);
+      if (f) return new StreamableFile(f.buffer, { type: 'application/pdf', disposition: `attachment; filename="${name}"` });
+    }
+    // Not generated yet (e.g. drafts for payroll staff): rendered on the fly with the current design.
+    const buf = await renderPayslipPdf(this.slips.pdfData(p, runStatus, await this.slips.branding()));
+    return new StreamableFile(buf, { type: 'application/pdf', disposition: `attachment; filename="${name}"` });
+  }
+
+  /* ---------------- Salary slip PDFs & emails (D1) ---------------- */
+
+  /** HR generates the PDFs for an approved run now, and emails them unless `send` is false. */
+  @Post('runs/:id/slips/generate')
+  @RequireAny(P.PAYROLL_PROCESS)
+  @Audit('payroll.slips_generated', 'payroll_run')
+  async generateSlips(@Param('id', ParseUUIDPipe) id: string, @Body(zp(payslipGenerateSchema)) body: z.infer<typeof payslipGenerateSchema>) {
+    const t = await tenantInfo(this.db.tx);
+    return this.slips.dispatch(id, 'MANUAL', { send: body.send, userId: currentUser().userId, runDate: todayIn(t.timezone) });
+  }
+
+  /** Retry every failed email (and generate any PDF that failed) for a run. */
+  @Post('runs/:id/slips/retry-failed')
+  @RequireAny(P.PAYROLL_PROCESS)
+  @Audit('payroll.slips_retried', 'payroll_run')
+  async retryFailed(@Param('id', ParseUUIDPipe) id: string) {
+    const t = await tenantInfo(this.db.tx);
+    return this.slips.dispatch(id, 'RETRY', { send: true, userId: currentUser().userId, runDate: todayIn(t.timezone) });
+  }
+
+  /** PDF and email status of every slip in a run. */
+  @Get('runs/:id/slips')
+  @RequireAny(P.PAYROLL_READ_ALL)
+  runSlips(@Param('id', ParseUUIDPipe) id: string) {
+    return this.slips.forRun(id);
+  }
+
+  /** Re-send one employee's slip by email (also after it was sent). */
+  @Post('slip-deliveries/:id/resend')
+  @RequireAny(P.PAYROLL_PROCESS)
+  @Audit('payroll.slip_resent', 'payslip_delivery')
+  resendSlip(@Param('id', ParseUUIDPipe) id: string) {
+    return this.slips.resend(id);
+  }
+
+  /** Monthly history of salary slip processing (automatic and manual). */
+  @Get('slip-dispatches')
+  @RequireAny(P.PAYROLL_READ_ALL)
+  slipHistory() {
+    return this.slips.history();
+  }
+
+  /** Salary slip design and the monthly email schedule (HR / Company Admin). */
+  @Get('slip-settings')
+  @RequireAny(P.PAYROLL_PROCESS, P.TENANT_SETTINGS)
+  async slipSettings() {
+    const t = await tenantInfo(this.db.tx);
+    return { template: payslipTemplate(t.settings.payslipTemplate), automation: payslipAutomation(t.settings.payslipAutomation), timezone: t.timezone };
+  }
+
+  @Put('slip-settings')
+  @RequireAny(P.PAYROLL_PROCESS, P.TENANT_SETTINGS)
+  @Audit('payroll.slip_settings_updated', 'tenant')
+  async updateSlipSettings(@Body(zp(payslipSettingsSchema)) body: PayslipSettingsInput) {
+    const tx = this.db.tx;
+    const t = await tenantInfo(tx);
+    const settings = { ...t.settings, ...(body.template ? { payslipTemplate: body.template } : {}), ...(body.automation ? { payslipAutomation: body.automation } : {}) };
+    await tx.update(tenants).set({ settings }).where(eq(tenants.id, t.id));
+    return this.slipSettings();
+  }
+
+  /** Sample PDF with the given (unsaved) design: example figures, no payroll records, no emails. */
+  @Post('slip-settings/preview')
+  @RequireAny(P.PAYROLL_PROCESS, P.TENANT_SETTINGS)
+  async previewSlip(@Body(zp(payslipPreviewSchema)) body: z.infer<typeof payslipPreviewSchema>) {
+    const b = await this.slips.branding();
+    const period = todayIn(b.timezone).slice(0, 7);
+    const lines: PayslipLine[] = [
+      { kind: 'EARNING', code: 'BASIC', label: 'Basic salary', amount: 120000 },
+      { kind: 'ALLOWANCE', code: 'HOUSE', label: 'House rent allowance', amount: 24000 },
+      { kind: 'ALLOWANCE', code: 'OT', label: 'Paid overtime', amount: 6500 },
+      { kind: 'BONUS', code: 'BONUS', label: 'Performance bonus', amount: 10000 },
+      { kind: 'DEDUCTION', code: 'TAX', label: 'Income tax', amount: 9800 },
+      { kind: 'DEDUCTION', code: 'LOAN', label: 'Loan installment', amount: 5000 },
+    ];
     const buf = await renderPayslipPdf({
-      company: t.name,
-      currency: t.currency,
-      period: p.period,
-      status: runStatus,
-      employee: { fullName: s.fullName ?? '', employeeCode: s.employeeCode ?? '', designation: s.designation ?? '', departmentName: s.departmentName ?? '', level: s.level ?? '' },
-      scheduledMinutes: p.scheduledMinutes,
-      payableMinutes: p.payableMinutes,
-      lines: p.lines,
-      gross: p.gross,
-      totalDeductions: p.totalDeductions,
-      net: p.net,
+      company: b.name,
+      currency: b.currency,
+      period,
+      status: 'APPROVED',
+      employee: { fullName: 'Ayesha Khan', employeeCode: 'EMP-0001', designation: 'Senior Executive', departmentName: 'Operations', level: 'L3 – Senior Executive', joiningDate: '2024-03-01' },
+      scheduledMinutes: 22 * 8 * 60,
+      payableMinutes: 22 * 8 * 60,
+      lines,
+      gross: 160500,
+      totalDeductions: 14800,
+      net: 145700,
+      template: body.template,
+      logo: b.logo,
+      website: b.website,
+      sample: true,
+      generatedOn: todayIn(b.timezone),
     });
-    return new StreamableFile(buf, { type: 'application/pdf', disposition: `attachment; filename="salary-slip-${p.period}-${s.employeeCode}.pdf"` });
+    return new StreamableFile(buf, { type: 'application/pdf', disposition: 'inline; filename="salary-slip-sample.pdf"' });
   }
 
   /* ---------------- Loans (D2) ---------------- */
@@ -494,26 +613,47 @@ export class PayrollController {
     return { id, status: wf.status };
   }
 
-  /* ---------------- Food allowance (D4) ---------------- */
+  /* ---------------- Allowances (D4) ---------------- */
 
-  @Get('food-rules')
-  async foodRules() {
-    const depts = await this.db.tx.select().from(departments).orderBy(asc(departments.name));
-    const rules = await this.db.tx.select().from(foodAllowanceRules);
-    return depts.map((d) => ({ departmentId: d.id, departmentName: d.name, enabled: d.foodAllowanceEnabled, rule: rules.find((r) => r.departmentId === d.id) ?? null }));
+  /**
+   * Food and travel: one company-wide setting for every eligible employee (office days only).
+   * Medical allowance: a fixed monthly amount switched on per department. Changes apply from the next payroll run.
+   */
+  @Get('allowances')
+  @RequireAny(P.FOOD_ALLOWANCE_MANAGE, P.PAYROLL_READ_ALL)
+  async allowances() {
+    const t = await tenantInfo(this.db.tx);
+    const depts = await this.db.tx
+      .select({ id: departments.id, name: departments.name, isActive: departments.isActive, enabled: departments.medicalAllowanceEnabled, monthlyAmount: departments.medicalAllowanceAmount, minServiceMonths: departments.medicalAllowanceMinMonths })
+      .from(departments)
+      .orderBy(asc(departments.name));
+    const [{ remote }] = (await this.db.tx.select({ remote: sql<number>`count(*) filter (where ${employees.workArrangement} = 'REMOTE' and ${employees.employmentStatus} = 'ACTIVE')::int` }).from(employees)) as [{ remote: number }];
+    return { ...allowanceSettings(t.settings.allowances), medical: depts, remoteEmployees: remote };
   }
 
-  @Put('food-rules')
+  @Put('allowances')
   @RequireAny(P.FOOD_ALLOWANCE_MANAGE)
-  @Audit('food_allowance.rule_saved', 'food_allowance_rule')
-  async saveFoodRule(@Body(zp(foodAllowanceRuleSchema)) body: z.infer<typeof foodAllowanceRuleSchema>) {
+  @Audit('allowances.updated', 'tenant')
+  async saveAllowances(@Body(zp(allowanceSettingsSchema)) body: AllowanceSettings) {
     const tx = this.db.tx;
-    const values = { dailyAmount: body.dailyAmount, minWorkedMinutes: body.minWorkedMinutes, excludeWorkFromHome: body.excludeWorkFromHome, excludeEarlyLeave: body.excludeEarlyLeave, isActive: body.isActive };
-    await tx
-      .insert(foodAllowanceRules)
-      .values({ tenantId: currentUser().tenantId, departmentId: body.departmentId, ...values })
-      .onConflictDoUpdate({ target: foodAllowanceRules.departmentId, set: values });
-    await tx.update(departments).set({ foodAllowanceEnabled: body.isActive }).where(eq(departments.id, body.departmentId));
-    return { ok: true };
+    const t = await tenantInfo(tx);
+    await tx.update(tenants).set({ settings: { ...t.settings, allowances: body } }).where(eq(tenants.id, t.id));
+    return this.allowances();
+  }
+
+  @Put('allowances/medical')
+  @RequireAny(P.FOOD_ALLOWANCE_MANAGE)
+  @Audit('allowances.medical_updated', 'department')
+  async saveMedicalAllowance(@Body(zp(departmentMedicalAllowanceSchema)) body: DepartmentMedicalAllowanceInput) {
+    if (body.enabled && !(body.monthlyAmount > 0)) throw badRequest('Enter the monthly medical allowance amount', 'AMOUNT_REQUIRED');
+    one(
+      await this.db.tx
+        .update(departments)
+        .set({ medicalAllowanceEnabled: body.enabled, medicalAllowanceAmount: body.monthlyAmount, medicalAllowanceMinMonths: body.minServiceMonths })
+        .where(eq(departments.id, body.departmentId))
+        .returning({ id: departments.id }),
+      'Department',
+    );
+    return this.allowances();
   }
 }

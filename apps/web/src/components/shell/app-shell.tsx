@@ -2,7 +2,7 @@
 
 import { MODULE_INFO, PERMISSIONS as P, ROLE_LABELS } from '@hrms/shared';
 import { Bell, Lock, Menu, Moon, Sun, UserRound, X } from 'lucide-react';
-import Link from 'next/link';
+import Link from '@/components/ui/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useState, type ReactNode } from 'react';
 import { useAuth, useMedicalEligible } from '@/lib/auth';
@@ -177,8 +177,21 @@ function SectionTabs() {
 function ModuleGate({ children }: { children: ReactNode }) {
   const siteName = useSiteName();
   const pathname = usePathname();
-  const { hasModule } = useAuth();
+  const { hasModule, can, me } = useAuth();
   const item = activeItem(pathname, NAV.flatMap((g) => g.items));
+  // Opened by address without the access that shows the page in the menu: say so instead of an empty page.
+  // (The API refuses the data either way; one's own employee profile stays open.)
+  const ownProfile = !!me?.employee?.id && pathname === `/employees/${me.employee.id}`;
+  if (item?.any?.length && !can(...item.any) && !ownProfile) {
+    return (
+      <div className="mx-auto max-w-md rounded-xl border bg-card p-8 text-center">
+        <span className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-primary-soft text-primary"><Lock className="h-5 w-5" aria-hidden /></span>
+        <h1 className="text-lg font-semibold">You don't have access to this page</h1>
+        <p className="mt-1 text-sm text-muted-foreground">{item.label} is available to people whose role includes it. Ask your HR team or Company Admin if you need access.</p>
+        <Link href="/dashboard" className="mt-4 inline-block text-sm font-medium text-primary hover:underline">Back to dashboard</Link>
+      </div>
+    );
+  }
   if (!item?.module || hasModule(item.module)) return <>{children}</>;
   return (
     <div className="mx-auto max-w-md rounded-xl border bg-card p-8 text-center">
@@ -198,6 +211,14 @@ export function AppShell({ children }: { children: ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
   const [mobileOpen, setMobileOpen] = useState(false);
+
+  // Not signed in (or the session could not be refreshed): send the user to the login page
+  // instead of showing loading skeletons forever.
+  useEffect(() => {
+    if (loading || me) return;
+    const next = encodeURIComponent(pathname + window.location.search);
+    window.location.replace(`/login?next=${next}`);
+  }, [loading, me, pathname]);
 
   // Gates: forced password change, onboarding documents (B2).
   useEffect(() => {

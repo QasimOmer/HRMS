@@ -19,7 +19,7 @@ import { zp } from '../../common/zod.pipe';
 import { NotificationsService } from '../../core/notifications.service';
 import { StorageService, type UploadedFileLike } from '../../core/storage.service';
 import { DbService } from '../../db/db.service';
-import { employeeDocuments, employees, files, tenants } from '../../db/schema';
+import { employeeDocuments, employeeEducations, employees, files, tenants } from '../../db/schema';
 
 const upload = () => FileInterceptor('file', { limits: { fileSize: config().MAX_UPLOAD_MB * 1024 * 1024, files: 1 } });
 
@@ -122,6 +122,9 @@ export class DocumentsController {
     if (missing.length) throw badRequest(`Please upload: ${missing.join(', ')}`, 'DOCUMENTS_MISSING');
     const [emp] = await this.db.tx.select().from(employees).where(eq(employees.id, u.employeeId));
     if (!emp?.cnic || !emp.emergencyContact) throw badRequest('Please complete your CNIC and emergency contact first', 'PROFILE_INCOMPLETE');
+    // Highest education is mandatory: at least one complete education entry must be on record.
+    const [{ n: educations }] = (await this.db.tx.select({ n: sql<number>`count(*)::int` }).from(employeeEducations).where(eq(employeeEducations.employeeId, u.employeeId))) as [{ n: number }];
+    if (!educations) throw badRequest('Please add your highest education before completing onboarding', 'EDUCATION_MISSING');
     await this.db.tx.update(employees).set({ onboardingCompletedAt: new Date() }).where(eq(employees.id, u.employeeId));
     await this.notify.notifyPermission(P.EMPLOYEE_DOCS_MANAGE, { type: 'onboarding.completed', title: `${emp.fullName} completed onboarding`, link: `/employees/${emp.id}` });
     return { ok: true };

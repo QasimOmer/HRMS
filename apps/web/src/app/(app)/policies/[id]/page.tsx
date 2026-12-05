@@ -2,7 +2,7 @@
 
 import { PERMISSIONS as P, POLICY_CATEGORY_LABELS } from '@hrms/shared';
 import { Archive, ArrowLeft, Send, ShieldAlert } from 'lucide-react';
-import Link from 'next/link';
+import Link from '@/components/ui/link';
 import { use, useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Badge, Card, CardBody, ErrorState, PageHeader, Skeleton, StatusBadge } from '@/components/ui/display';

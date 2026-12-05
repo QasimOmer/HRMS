@@ -1,5 +1,7 @@
 import { PERMISSIONS as P, type Module, type Permission } from '@hrms/shared';
 import {
+  AlarmClock,
+  FileSignature,
   BadgeCheck,
   Banknote,
   Building2,
@@ -52,7 +54,7 @@ export interface NavItem {
   module?: Module;
   /** Medical claims: only for people the company offers them to (or who manage claims). */
   medical?: boolean;
-  /** Sales revenue: Sales department or "View sales revenue" (checked by the server, GET /sales/access). */
+  /** Revenue: Sales department or "View sales revenue" (checked by the server, GET /sales/access). */
   sales?: boolean;
 }
 
@@ -83,6 +85,7 @@ export const NAV: NavGroup[] = [
       { href: '/org-chart', label: 'Org chart', icon: Network },
       { href: '/headcount', label: 'Headcount & reports', icon: TrendingUp, any: [P.HEADCOUNT_READ] },
       { href: '/departments', label: 'Departments & levels', icon: Building2, any: [P.DEPARTMENTS_MANAGE] },
+      { href: '/shift-assignment', label: 'Shift assignment', icon: Clock, any: [P.EMPLOYEES_MANAGE] },
       { href: '/teams', label: 'Teams', icon: UsersRound, any: [P.TEAMS_MANAGE, P.TEAMS_MANAGE_OWN] },
       { href: '/promotions', label: 'Promotions', icon: BadgeCheck, any: [P.PROMOTIONS_MANAGE] },
       { href: '/resignations', label: 'Resignations', icon: UserMinus },
@@ -94,6 +97,7 @@ export const NAV: NavGroup[] = [
     items: [
       { href: '/overview/leave', label: 'Overview', icon: LayoutGrid, module: 'LEAVE' },
       { href: '/attendance', label: 'Attendance', icon: Clock, module: 'ATTENDANCE' },
+      { href: '/late-attendance', label: 'Late attendance', icon: AlarmClock, module: 'ATTENDANCE', any: [P.ATTENDANCE_LATE_MANAGE, P.ATTENDANCE_LATE_DEDUCTIONS, P.ATTENDANCE_READ_ALL, P.ATTENDANCE_READ_TEAM] },
       { href: '/overtime', label: 'Overtime & compensation', icon: Timer, module: 'ATTENDANCE' },
       { href: '/leave', label: 'Leave & holidays', icon: CalendarRange, module: 'LEAVE' },
       { href: '/calendar', label: 'Calendar', icon: CalendarDays },
@@ -107,11 +111,12 @@ export const NAV: NavGroup[] = [
       { href: '/payslips', label: 'My salary slips', icon: Receipt, employeeOnly: true, module: 'PAYROLL' },
       { href: '/loans', label: 'Loans', icon: HandCoins, module: 'PAYROLL' },
       { href: '/medical', label: 'Medical claims', icon: HeartPulse, module: 'PAYROLL', medical: true },
-      { href: '/food-allowance', label: 'Food allowance', icon: Utensils, any: [P.FOOD_ALLOWANCE_MANAGE], module: 'PAYROLL' },
+      { href: '/food-allowance', label: 'Allowances', icon: Utensils, any: [P.FOOD_ALLOWANCE_MANAGE], module: 'PAYROLL' },
+      { href: '/finance', label: 'Financial reports', icon: ChartLine, any: [P.FINANCE_READ], module: 'PAYROLL' },
     ],
   },
   { label: 'KPI & performance', icon: Target, items: [{ href: '/kpi', label: 'KPI & performance', icon: Target, module: 'PERFORMANCE' }] },
-  { label: 'Sales', icon: ChartLine, items: [{ href: '/overview/sales', label: 'Sales overview', icon: ChartLine, module: 'PERFORMANCE', sales: true }] },
+  { label: 'Revenue', icon: ChartLine, items: [{ href: '/overview/revenue', label: 'Revenue overview', icon: ChartLine, module: 'PERFORMANCE', sales: true }] },
   {
     label: 'Compliance',
     icon: FileText,
@@ -122,6 +127,7 @@ export const NAV: NavGroup[] = [
       { href: '/complaints', label: 'Complaints', icon: MessageSquareWarning, module: 'COMPLIANCE' },
       { href: '/queries', label: 'Queries & support', icon: LifeBuoy, module: 'COMPLIANCE' },
       { href: '/surveys', label: 'Surveys', icon: Vote, module: 'COMPLIANCE' },
+      { href: '/letters', label: 'HR letters', icon: FileSignature, module: 'HR_LETTERS', any: [P.LETTERS_ISSUE, P.LETTERS_TEMPLATES_MANAGE] },
     ],
   },
   {
@@ -149,7 +155,7 @@ export const NAV: NavGroup[] = [
     icon: Settings,
     items: [
       { href: '/overview/settings', label: 'Overview', icon: LayoutGrid, any: [P.TENANT_SETTINGS, P.ATTENDANCE_MANAGE, P.LEAVE_MANAGE, P.DIRECTORY_SETTINGS] },
-      { href: '/settings', label: 'Settings', icon: Settings, any: [P.TENANT_SETTINGS, P.ATTENDANCE_MANAGE, P.LEAVE_MANAGE, P.DIRECTORY_SETTINGS] },
+      { href: '/settings', label: 'Settings', icon: Settings, any: [P.TENANT_SETTINGS, P.ATTENDANCE_MANAGE, P.LEAVE_MANAGE, P.DIRECTORY_SETTINGS, P.PAYROLL_PROCESS, P.FOOD_ALLOWANCE_MANAGE, P.LETTERS_TEMPLATES_MANAGE] },
       { href: '/billing', label: 'Billing & plan', icon: CreditCard, any: [P.TENANT_SETTINGS] },
     ],
   },

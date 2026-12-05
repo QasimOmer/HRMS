@@ -2,7 +2,7 @@
 
 import { AlertTriangle, CalendarClock, CalendarDays, CalendarRange, Clock, Contact, FileText, Fingerprint, HandCoins, House, Inbox, LifeBuoy, Megaphone, Receipt, Target, Timer, TrendingUp, UserCheck, UserRound, Users, Utensils } from 'lucide-react';
 import { ATTENDANCE_COLORS as C, auditActionLabel } from '@hrms/shared';
-import Link from 'next/link';
+import Link from '@/components/ui/link';
 import { useEffect, useState } from 'react';
 import { CalendarView } from '@/components/calendar-view';
 import { PunchClock } from '@/components/punch-clock';
@@ -12,12 +12,15 @@ import { Button } from '@/components/ui/button';
 import { useAuth } from '@/lib/auth';
 import { cn, date, dateTime, hours, money, monthLabel, relative, time } from '@/lib/format';
 import { useApi } from '@/lib/hooks';
+import { LettersCard, type IssuedLetter, type LettersSummary } from '@/components/letters';
 
 interface Dash {
   today: string;
   month: string;
   currency: string;
   pendingApprovals: number;
+  letters?: LettersSummary;
+  myLetters?: IssuedLetter[];
   announcements: { id: string; title: string; body: string; createdAt: string; pinned: boolean }[];
   community: { id: string; type: string; title: string | null; body: string; createdAt: string }[];
   employee?: {
@@ -331,16 +334,16 @@ export default function DashboardPage() {
       {/* Without an employee profile (e.g. a Company Admin) the calendar sits here; employees get it under their stats. */}
       {!e && <DashboardCalendar />}
 
-      {/* ---------- Sales revenue (Sales department / permitted roles only) ---------- */}
+      {/* ---------- Revenue (Sales department / permitted roles only; approved KPI results) ---------- */}
       {d.sales && (
         <section aria-labelledby="sales-heading" className="space-y-3">
           <div className="flex items-center justify-between">
-            <h2 id="sales-heading" className="text-lg font-semibold">Sales revenue</h2>
-            <Link className="text-xs text-primary hover:underline" href="/overview/sales">Sales overview</Link>
+            <h2 id="sales-heading" className="text-lg font-semibold">Revenue</h2>
+            <Link className="text-xs text-primary hover:underline" href="/overview/revenue">Revenue overview</Link>
           </div>
           <div className="grid gap-3 sm:grid-cols-[repeat(auto-fit,minmax(13rem,1fr))]">
             <Stat label={`Revenue in ${monthLabel(d.month).split(' ')[0]}`} icon={TrendingUp} tone="success" value={money(d.sales.totals.achieved, cur)} hint="Approved KPI results" />
-            <Stat label="Target" icon={Target} value={money(d.sales.totals.target, cur)} hint={`${d.sales.totals.people} people with sales targets`} />
+            <Stat label="Target" icon={Target} value={money(d.sales.totals.target, cur)} hint={`${d.sales.totals.people} people with revenue targets`} />
             <Stat label="Achieved" icon={UserCheck} tone="info" value={d.sales.totals.progress === null ? '—' : `${d.sales.totals.progress}%`} hint={`${money(d.sales.totals.pending, cur)} awaiting approval`} />
             <Stat label="Incentives earned" icon={HandCoins} tone="warning" value={money(d.sales.totals.incentives, cur)} />
           </div>
@@ -460,6 +463,9 @@ export default function DashboardPage() {
           </div>
         </section>
       )}
+
+      {/* ---------- HR letters (plan module HR_LETTERS): company letters for issuers, own letters for employees who have any ---------- */}
+      {(d.letters || !!d.myLetters?.length) && <LettersCard summary={d.letters} mine={d.myLetters} />}
 
       {/* ---------- Super Admin ---------- */}
       {d.system && (

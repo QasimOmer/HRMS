@@ -665,7 +665,14 @@ async function main() {
   expect(pm.status === 201, 'Super Admin adds a payment method', pm);
   await platform.patch(`/platform/companies/${companyId}`, { planId: starter.id, billingCycle: 'ANNUAL' });
   const inv = await platform.post(`/platform/companies/${companyId}/invoices`);
-  expect(inv.status === 201 && inv.data.cycle === 'ANNUAL' && inv.data.amount === (starter.priceAnnual ?? starter.priceMonthly * 12), 'yearly invoice at the annual price', inv);
+  // Pricing is per employee: the plan's yearly price times the company's active employees.
+  const seats = (await platform.get('/platform/companies')).data.find((c) => c.id === companyId).activeEmployees;
+  const yearly = starter.priceAnnual ?? starter.priceMonthly * 12;
+  expect(
+    inv.status === 201 && inv.data.cycle === 'ANNUAL' && seats > 1 && inv.data.items[0].quantity === seats && inv.data.items[0].unitPrice === yearly && inv.data.amount === yearly * seats,
+    'yearly invoice at the annual price per active employee',
+    { seats, yearly, inv },
+  );
   expect((await platform.post(`/platform/companies/${companyId}/unpaid`, {})).status === 200, 'Super Admin marks the company unpaid');
   const lockedOut = await E.get('/dashboard');
   expect((await E.get('/me/profile')).status === 200, 'own profile (and password change) still open while unpaid');
@@ -713,7 +720,7 @@ async function main() {
   const su = await web.post('/public/signup', { companyName: webWs, adminName: 'Web Owner', email: `owner@${webWs}.test`, password: pw, planId: starter.id, cycle: 'MONTHLY' });
   expect(su.status === 200 && su.data.workspace === webWs, 'company signs up from the website', su);
   const webBilling = (await web.get('/billing')).data;
-  expect(webBilling.billingStatus === 'UNPAID' && webBilling.invoices.length === 1 && webBilling.invoices[0].amount === starter.priceMonthly, 'new company gets its first invoice and waits for payment', webBilling);
+  expect(webBilling.billingStatus === 'UNPAID' && webBilling.invoices.length === 1 && webBilling.invoices[0].amount === starter.priceMonthly * 1, 'new company gets its first invoice (one employee: the owner) and waits for payment', webBilling);
   expect((await web.get('/employees')).status === 402, 'signed-up company is on Billing until paid');
 
   // ---- Free plan (price 0): no payment, workspace open straight away

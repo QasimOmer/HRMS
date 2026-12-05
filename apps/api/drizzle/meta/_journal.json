@@ -141,6 +141,55 @@
       "when": 1794829066880,
       "tag": "0019_invoices_catch_up",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1796128267146,
+      "tag": "0020_payslip_deliveries_teams",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1796132789041,
+      "tag": "0021_hr_letters",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1796136250590,
+      "tag": "0022_kpi_evidence_url",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1796217940712,
+      "tag": "0023_allowances_finance",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1796292930271,
+      "tag": "0024_shift_assignments",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1796464403561,
+      "tag": "0025_late_attendance",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1796469957033,
+      "tag": "0026_late_deduction_approvals",
+      "breakpoints": true
     }
   ]
 }

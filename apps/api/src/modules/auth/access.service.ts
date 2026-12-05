@@ -1,7 +1,8 @@
 import { Injectable } from '@nestjs/common';
-import { ALL_PERMISSIONS, permissionAllowed, type Permission, type Role } from '@hrms/shared';
+import { ALL_PERMISSIONS, canAssignRole, permissionAllowed, type Permission, type Role } from '@hrms/shared';
 import { and, eq, inArray, sql } from 'drizzle-orm';
-import type { AuthUser } from '../../common/context';
+import { currentUser, type AuthUser } from '../../common/context';
+import { badRequest, forbidden } from '../../common/errors';
 import { DbService } from '../../db/db.service';
 import { rolePermissions, teams, tenants, userRoles, users } from '../../db/schema';
 import { sessionIdleMinutes } from './tokens';
@@ -119,5 +120,32 @@ export class AccessService {
         canPost: u.canPost,
       };
     });
+  }
+
+  /**
+   * A1: replace a user's system roles (HR / Admin). Everyone keeps EMPLOYEE; you may only touch roles you can grant,
+   * you cannot change your own roles, and the last Company Admin cannot be removed. Used by Access → Users and by
+   * Edit employee, so both follow the same rules. Takes effect on the user's next request.
+   */
+  async assignRoles(userId: string, requested: Role[]): Promise<Role[]> {
+    const tx = this.db.tx;
+    const actor = currentUser();
+    if (userId === actor.userId) throw forbidden('You cannot change your own roles. Ask another administrator.');
+    const [target] = await tx.select({ id: users.id }).from(users).where(eq(users.id, userId));
+    if (!target) throw badRequest('This employee has no login account yet', 'NO_ACCOUNT');
+    const current = (await tx.select({ role: userRoles.role }).from(userRoles).where(eq(userRoles.userId, userId))).map((r) => r.role as Role);
+    if (current.some((r) => !canAssignRole(actor.roles, r))) throw forbidden('You cannot manage this account');
+    const next = [...new Set<Role>([...requested, 'EMPLOYEE'])];
+    const changed = [...next.filter((r) => !current.includes(r)), ...current.filter((r) => !next.includes(r))];
+    if (!changed.length) return next;
+    if (changed.some((r) => !canAssignRole(actor.roles, r))) throw forbidden('You cannot grant or revoke that role');
+    if (current.includes('SUPER_ADMIN') && !next.includes('SUPER_ADMIN')) {
+      const [{ n }] = (await tx.select({ n: sql<number>`count(*)::int` }).from(userRoles).where(eq(userRoles.role, 'SUPER_ADMIN'))) as [{ n: number }];
+      if (n <= 1) throw badRequest('There must be at least one Company Admin');
+    }
+    await tx.delete(userRoles).where(eq(userRoles.userId, userId));
+    await tx.insert(userRoles).values(next.map((role) => ({ tenantId: actor.tenantId, userId, role })));
+    this.forget(userId);
+    return next;
   }
 }

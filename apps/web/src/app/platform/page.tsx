@@ -1,7 +1,7 @@
 'use client';
 
 import { Building2, CheckCircle2, CreditCard, Plus, Search, Settings, TrendingUp, UserPlus, Users } from 'lucide-react';
-import Link from 'next/link';
+import Link from '@/components/ui/link';
 import { useMemo, useState } from 'react';
 import { CompanyLogo } from '@/components/brand';
 import { QuickActions } from '@/components/overview';

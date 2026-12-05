@@ -64,6 +64,18 @@ export interface TenantSettings {
   birthdayPostBody?: string;
   /** Employee ID card template (see IdCardTemplate in @hrms/shared). */
   idCard?: Record<string, unknown>;
+  /** Salary slip PDF design (PayslipTemplate in @hrms/shared). Company name and logo always come from the company itself. */
+  payslipTemplate?: Record<string, unknown>;
+  /** Monthly salary slip emails (PayslipAutomation in @hrms/shared). */
+  payslipAutomation?: Record<string, unknown>;
+  /** Company-wide food and travel allowances (AllowanceSettings in @hrms/shared). */
+  allowances?: Record<string, unknown>;
+  /** Official company website, linked on salary slips. */
+  companyWebsite?: string;
+  /** HR letter letterhead design (LetterDesign in @hrms/shared). */
+  letterDesign?: Record<string, unknown>;
+  /** Late attendance policy and email templates (LateSettings in @hrms/shared). */
+  lateAttendance?: Record<string, unknown>;
 }
 
 export const DEFAULT_TENANT_SETTINGS: TenantSettings = {
@@ -349,7 +361,13 @@ export const departments = pgTable(
     name: text('name').notNull(),
     code: text('code').notNull(),
     headEmployeeId: uuid('head_employee_id'),
+    /** Superseded by the company-wide food allowance (tenant settings.allowances); kept for existing data. */
     foodAllowanceEnabled: boolean('food_allowance_enabled').notNull().default(false),
+    /** D4: fixed monthly medical allowance for this department's eligible employees (separate from medical claims). */
+    medicalAllowanceEnabled: boolean('medical_allowance_enabled').notNull().default(false),
+    medicalAllowanceAmount: money('medical_allowance_amount').notNull().default(0),
+    /** Eligible after this many full months of service (0 = from the joining month). */
+    medicalAllowanceMinMonths: integer('medical_allowance_min_months').notNull().default(0),
     paidOvertimeEnabled: boolean('paid_overtime_enabled').notNull().default(false),
     /** CAL-02 / ATT-03: shift hours per department (employee-specific schedule overrides it). */
     workScheduleId: uuid('work_schedule_id'),
@@ -391,6 +409,8 @@ export const workSchedules = pgTable('work_schedules', {
   breakMinutes: integer('break_minutes').notNull().default(60),
   workingDays: jsonb('working_days').$type<number[]>().notNull().default([1, 2, 3, 4, 5]),
   isDefault: boolean('is_default').notNull().default(false),
+  /** Inactive shifts stay on past records but can't be assigned to anyone. */
+  isActive: boolean('is_active').notNull().default(true),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 });
@@ -435,6 +455,8 @@ export const employees = pgTable(
     onboardingCompletedAt: ts('onboarding_completed_at'),
     /** D3: the company offers this person medical claims (HR decides per employee). */
     medicalEligible: boolean('medical_eligible').notNull().default(false),
+    /** OFFICE or REMOTE. Remote employees get no food or travel allowance (work-from-home days don't count either). */
+    workArrangement: text('work_arrangement', { enum: ['OFFICE', 'REMOTE'] }).notNull().default('OFFICE'),
     /** The person hid their contact number from the directory and colleagues (HR still sees it). */
     hidePhone: boolean('hide_phone').notNull().default(false),
     /** Number of dependents: HR / Company Admin only. */
@@ -593,20 +615,25 @@ export const employeeDocuments = pgTable(
   (t) => [index('emp_docs_employee_idx').on(t.employeeId)],
 );
 
-export const teams = pgTable('teams', {
-  id: id(),
-  tenantId: tenantId(),
-  name: text('name').notNull(),
-  departmentId: uuid('department_id')
-    .notNull()
-    .references(() => departments.id),
-  leadEmployeeId: uuid('lead_employee_id')
-    .notNull()
-    .references(() => employees.id),
-  isActive: boolean('is_active').notNull().default(true),
-  createdAt: createdAt(),
-  updatedAt: updatedAt(),
-});
+/** A department has any number of teams; each has its own Team Lead, and names are unique within the department. */
+export const teams = pgTable(
+  'teams',
+  {
+    id: id(),
+    tenantId: tenantId(),
+    name: text('name').notNull(),
+    departmentId: uuid('department_id')
+      .notNull()
+      .references(() => departments.id),
+    leadEmployeeId: uuid('lead_employee_id')
+      .notNull()
+      .references(() => employees.id),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [index('teams_department_idx').on(t.departmentId)],
+);
 
 export const teamMembers = pgTable(
   'team_members',
@@ -772,6 +799,11 @@ export const attendanceDays = pgTable(
     skippedBreak: boolean('skipped_break').notNull().default(false),
     earlyLeave: boolean('early_leave').notNull().default(false),
     workFromHome: boolean('work_from_home').notNull().default(false),
+    /** The check-in time was set by an approved / HR correction (such days don't count as late days). */
+    checkInCorrected: boolean('check_in_corrected').notNull().default(false),
+    /** The shift that applied on the day and its start time (HH:MM), for late reports. */
+    workScheduleId: uuid('work_schedule_id'),
+    scheduledStart: text('scheduled_start'),
     notes: text('notes'),
     updatedAt: updatedAt(),
   },
@@ -951,6 +983,8 @@ export const salaryComponents = pgTable('salary_components', {
   employeeId: uuid('employee_id').references(() => employees.id, { onDelete: 'cascade' }),
   departmentId: uuid('department_id').references(() => departments.id),
   isActive: boolean('is_active').notNull().default(true),
+  /** Deduction that is tax withheld (shown as tax in financial reports). */
+  isTax: boolean('is_tax').notNull().default(false),
   createdAt: createdAt(),
 });
 
@@ -985,6 +1019,8 @@ export interface PayslipLine {
   label: string;
   amount: number;
   manual?: boolean;
+  /** Deduction from a salary component marked as tax. */
+  tax?: boolean;
 }
 
 export const payslips = pgTable(
@@ -1013,6 +1049,75 @@ export const payslips = pgTable(
     updatedAt: updatedAt(),
   },
   (t) => [uniqueIndex('payslips_run_employee_uq').on(t.payrollRunId, t.employeeId), index('payslips_employee_idx').on(t.employeeId)],
+);
+
+/**
+ * Salary slip PDF + email for one payslip (D1). PDF generation, email delivery, payroll approval (payroll_runs.status)
+ * and payment (payroll_runs.status = PAID) are separate statuses: an email never marks a salary as paid.
+ * One current row per payslip (unique while not superseded); reopening payroll supersedes it, and the stored PDF keeps
+ * the design and figures it was generated with.
+ */
+export const payslipDeliveries = pgTable(
+  'payslip_deliveries',
+  {
+    id: id(),
+    tenantId: tenantId(),
+    payslipId: uuid('payslip_id')
+      .notNull()
+      .references(() => payslips.id, { onDelete: 'cascade' }),
+    payrollRunId: uuid('payroll_run_id')
+      .notNull()
+      .references(() => payrollRuns.id, { onDelete: 'cascade' }),
+    employeeId: uuid('employee_id')
+      .notNull()
+      .references(() => employees.id, { onDelete: 'cascade' }),
+    period: text('period').notNull(),
+    pdfFileId: uuid('pdf_file_id').references(() => files.id),
+    pdfStatus: text('pdf_status', { enum: ['PENDING', 'GENERATED', 'FAILED'] }).notNull().default('PENDING'),
+    pdfGeneratedAt: ts('pdf_generated_at'),
+    pdfError: text('pdf_error'),
+    /** Salary slip design used for this PDF (later design changes don't touch it). */
+    design: jsonb('design').$type<Record<string, unknown>>(),
+    emailTo: text('email_to'),
+    emailStatus: text('email_status', { enum: ['NOT_SENT', 'QUEUED', 'SENT', 'FAILED'] }).notNull().default('NOT_SENT'),
+    emailAttempts: integer('email_attempts').notNull().default(0),
+    emailQueuedAt: ts('email_queued_at'),
+    emailSentAt: ts('email_sent_at'),
+    emailError: text('email_error'),
+    /** AUTO = scheduled date, MANUAL = HR generated it, RESEND = HR re-sent the email. */
+    trigger: text('trigger', { enum: ['AUTO', 'MANUAL', 'RESEND'] }).notNull().default('AUTO'),
+    supersededAt: ts('superseded_at'),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex('payslip_deliveries_current_uq').on(t.payslipId).where(sql`superseded_at is null`),
+    index('payslip_deliveries_run_idx').on(t.payrollRunId),
+    index('payslip_deliveries_employee_idx').on(t.employeeId, t.period),
+  ],
+);
+
+/** History of salary slip processing per month (scheduled and manual), with what happened. */
+export const payslipDispatches = pgTable(
+  'payslip_dispatches',
+  {
+    id: id(),
+    tenantId: tenantId(),
+    period: text('period').notNull(),
+    payrollRunId: uuid('payroll_run_id').references(() => payrollRuns.id, { onDelete: 'set null' }),
+    trigger: text('trigger', { enum: ['AUTO', 'MANUAL', 'RETRY'] }).notNull(),
+    /** COMPLETED, PARTIAL (some failed), SKIPPED (e.g. payroll not approved yet), FAILED. */
+    status: text('status', { enum: ['COMPLETED', 'PARTIAL', 'SKIPPED', 'FAILED'] }).notNull(),
+    generated: integer('generated').notNull().default(0),
+    queued: integer('queued').notNull().default(0),
+    failed: integer('failed').notNull().default(0),
+    message: text('message'),
+    /** Local date it ran on (company time zone); one automatic run per period per day. */
+    runDate: date('run_date', { mode: 'string' }).notNull(),
+    createdByUserId: uuid('created_by_user_id'),
+    createdAt: createdAt(),
+  },
+  (t) => [index('payslip_dispatches_period_idx').on(t.tenantId, t.period, t.createdAt)],
 );
 
 export const loans = pgTable('loans', {
@@ -1116,6 +1221,8 @@ export const kpiSubmissions = pgTable('kpi_submissions', {
   notes: text('notes'),
   /** Proof of the work done (reports, screenshots…), up to 5 files. */
   fileIds: jsonb('file_ids').$type<string[]>().notNull().default([]),
+  /** Optional evidence link (Google Sheets, Excel online…), http/https only. Visible to the same people as the files. */
+  evidenceUrl: text('evidence_url'),
   tlRemarks: text('tl_remarks'),
   hrRemarks: text('hr_remarks'),
   ...approvalColumns(),
@@ -1264,6 +1371,93 @@ export const queryMessages = pgTable('query_messages', {
   createdAt: createdAt(),
 });
 
+/** Other company income and expenses (rent, utilities, other revenue…) recorded by Finance for the financial reports. */
+export const companyEntries = pgTable(
+  'company_entries',
+  {
+    id: id(),
+    tenantId: tenantId(),
+    type: text('type', { enum: ['INCOME', 'EXPENSE'] }).notNull(),
+    category: text('category').notNull(),
+    amount: money('amount').notNull(),
+    date: date('date', { mode: 'string' }).notNull(),
+    description: text('description'),
+    departmentId: uuid('department_id').references(() => departments.id, { onDelete: 'set null' }),
+    recordedByUserId: uuid('recorded_by_user_id'),
+    createdAt: createdAt(),
+  },
+  (t) => [index('company_entries_tenant_date_idx').on(t.tenantId, t.date)],
+);
+
+/* ======================= HR letters & emails (plan module HR_LETTERS) ======================= */
+
+/** A company's own letter + matching email templates (seeded from the default library, then edited freely). */
+export const letterTemplates = pgTable(
+  'letter_templates',
+  {
+    id: id(),
+    tenantId: tenantId(),
+    /** Default library key (e.g. WARNING); null for templates the company created itself. */
+    key: text('key'),
+    name: text('name').notNull(),
+    category: text('category').notNull(),
+    /** Employee document category the issued letter is filed under. */
+    documentCategory: text('document_category').notNull().default('OTHER_EMPLOYMENT'),
+    subject: text('subject').notNull(),
+    body: text('body').notNull(),
+    emailSubject: text('email_subject').notNull(),
+    emailBody: text('email_body').notNull(),
+    isActive: boolean('is_active').notNull().default(true),
+    sortOrder: integer('sort_order').notNull().default(0),
+    updatedByUserId: uuid('updated_by_user_id'),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [uniqueIndex('letter_templates_tenant_key_uq').on(t.tenantId, t.key)],
+);
+
+/**
+ * Register of every issued letter (the single record the dashboard, the Compliance tab and the employee's
+ * documents all read). The PDF is a file; the employee document links to the same file.
+ */
+export const issuedLetters = pgTable(
+  'issued_letters',
+  {
+    id: id(),
+    tenantId: tenantId(),
+    /** LTR-2026-0001: per company, in issue order. */
+    referenceNo: text('reference_no').notNull(),
+    templateId: uuid('template_id').references(() => letterTemplates.id, { onDelete: 'set null' }),
+    templateName: text('template_name').notNull(),
+    category: text('category').notNull(),
+    employeeId: uuid('employee_id')
+      .notNull()
+      .references(() => employees.id, { onDelete: 'cascade' }),
+    subject: text('subject').notNull(),
+    body: text('body').notNull(),
+    values: jsonb('values').$type<Record<string, string>>().notNull().default({}),
+    pdfFileId: uuid('pdf_file_id').references(() => files.id),
+    documentId: uuid('document_id').references(() => employeeDocuments.id, { onDelete: 'set null' }),
+    emailTo: text('email_to').notNull(),
+    emailSubject: text('email_subject').notNull(),
+    emailBody: text('email_body').notNull(),
+    emailStatus: text('email_status', { enum: ['QUEUED', 'SENT', 'FAILED'] }).notNull().default('QUEUED'),
+    emailAttempts: integer('email_attempts').notNull().default(0),
+    emailSentAt: ts('email_sent_at'),
+    emailError: text('email_error'),
+    /** Idempotency key from the issue form: the same submission never creates a second letter or email. */
+    requestKey: text('request_key').notNull(),
+    issuedByUserId: uuid('issued_by_user_id'),
+    issuedAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex('issued_letters_tenant_request_uq').on(t.tenantId, t.requestKey),
+    uniqueIndex('issued_letters_tenant_ref_uq').on(t.tenantId, t.referenceNo),
+    index('issued_letters_employee_idx').on(t.employeeId, t.issuedAt),
+    index('issued_letters_tenant_time_idx').on(t.tenantId, t.issuedAt),
+  ],
+);
+
 /* ======================= Community (G1–G4) ======================= */
 
 export const posts = pgTable(
@@ -1399,3 +1593,91 @@ export const jobs = pgTable(
 
 /** Tables without tenant_id RLS (platform + infra). Everything else gets RLS. */
 export const NON_TENANT_TABLES = ['tenants', 'jobs', 'device_serials', 'platform_admins', 'platform_plans', 'platform_settings', 'platform_payment_methods', 'billing_invoices', 'marketing_leads', 'user_directory'];
+
+/**
+ * Shift assignment history: which shift (work schedule) an employee works from a date onwards. Attendance and payroll
+ * use the assignment in effect on each day, so changing someone's shift never changes days already worked.
+ */
+export const employeeShiftAssignments = pgTable(
+  'employee_shift_assignments',
+  {
+    id: id(),
+    tenantId: tenantId(),
+    employeeId: uuid('employee_id')
+      .notNull()
+      .references(() => employees.id, { onDelete: 'cascade' }),
+    workScheduleId: uuid('work_schedule_id').references(() => workSchedules.id),
+    effectiveFrom: date('effective_from').notNull(),
+    assignedByUserId: uuid('assigned_by_user_id'),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex('shift_assignments_emp_date_uq').on(t.employeeId, t.effectiveFrom)],
+);
+
+/**
+ * Late attendance warnings and notices sent to an employee. One automatic WARNING and at most one automatic REPEAT
+ * notice per employee per month (unique index), any number of NOTICEs issued by HR (unique per request key).
+ */
+export const lateWarnings = pgTable(
+  'late_warnings',
+  {
+    id: id(),
+    tenantId: tenantId(),
+    employeeId: uuid('employee_id')
+      .notNull()
+      .references(() => employees.id, { onDelete: 'cascade' }),
+    period: text('period').notNull(),
+    kind: text('kind', { enum: ['WARNING', 'REPEAT', 'NOTICE'] }).notNull(),
+    lateDays: integer('late_days').notNull(),
+    lateDates: jsonb('late_dates').$type<string[]>().notNull().default([]),
+    /** Null for automatic warnings. */
+    issuedByUserId: uuid('issued_by_user_id'),
+    requestKey: text('request_key'),
+    emailTo: text('email_to').notNull(),
+    emailSubject: text('email_subject').notNull(),
+    emailBody: text('email_body').notNull(),
+    emailStatus: text('email_status', { enum: ['QUEUED', 'SENT', 'FAILED'] }).notNull().default('QUEUED'),
+    emailAttempts: integer('email_attempts').notNull().default(0),
+    emailError: text('email_error'),
+    emailSentAt: ts('email_sent_at'),
+    /** HR follow-up: OPEN until someone in HR marks it reviewed. */
+    hrStatus: text('hr_status', { enum: ['OPEN', 'REVIEWED'] }).notNull().default('OPEN'),
+    reviewedByUserId: uuid('reviewed_by_user_id'),
+    reviewedAt: ts('reviewed_at'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex('late_warnings_auto_uq').on(t.employeeId, t.period, t.kind).where(sql`kind <> 'NOTICE'`),
+    uniqueIndex('late_warnings_request_uq').on(t.tenantId, t.requestKey),
+    index('late_warnings_period_idx').on(t.tenantId, t.period),
+  ],
+);
+
+/** Salary deductions proposed for late days after the warning: HR approves before payroll uses them. One per employee per day. */
+export const lateDeductions = pgTable(
+  'late_deductions',
+  {
+    id: id(),
+    tenantId: tenantId(),
+    employeeId: uuid('employee_id')
+      .notNull()
+      .references(() => employees.id, { onDelete: 'cascade' }),
+    period: text('period').notNull(),
+    lateDate: date('late_date', { mode: 'string' }).notNull(),
+    lateMinutes: integer('late_minutes').notNull(),
+    proposedAmount: money('proposed_amount').notNull(),
+    amount: money('amount').notNull(),
+    /** The policy used for the proposal (type, value, threshold). */
+    policy: jsonb('policy').$type<Record<string, unknown>>().notNull(),
+    status: text('status', { enum: ['PENDING', 'APPROVED', 'REJECTED', 'PROCESSED', 'CANCELLED'] }).notNull().default('PENDING'),
+    /** Approval workflow step (LATE_DEDUCTION: HR), shown in the Approvals inbox while pending. */
+    currentStep: text('current_step'),
+    decidedByUserId: uuid('decided_by_user_id'),
+    decidedAt: ts('decided_at'),
+    decisionNote: text('decision_note'),
+    payrollRunId: uuid('payroll_run_id').references(() => payrollRuns.id, { onDelete: 'set null' }),
+    processedAt: ts('processed_at'),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex('late_deductions_emp_date_uq').on(t.employeeId, t.lateDate), index('late_deductions_period_idx').on(t.tenantId, t.period, t.status)],
+);

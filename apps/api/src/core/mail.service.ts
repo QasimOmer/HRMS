@@ -9,6 +9,12 @@ export interface MailMessage {
   text: string;
 }
 
+export interface MailAttachment {
+  filename: string;
+  content: Buffer;
+  contentType: string;
+}
+
 /** Emails are always sent via the job queue (retries, and only after the transaction commits). */
 @Injectable()
 export class MailService implements OnModuleInit {
@@ -48,6 +54,26 @@ export class MailService implements OnModuleInit {
     await this.transporter.verify();
     const r = await this.transporter.sendMail({ from: config().MAIL_FROM, to: msg.to, subject: msg.subject, text: msg.text });
     return { delivered: true, info: `Accepted by the mail server (${String(r.response ?? r.messageId).slice(0, 120)})` };
+  }
+
+  /**
+   * Sends right away with attachments (salary slips). Throws when the mail server refuses it, so the caller can
+   * record the failure and retry. Uses the same SMTP configuration (SMTP_URL / MAIL_FROM) as every other email.
+   */
+  async deliverWithAttachments(msg: MailMessage, attachments: MailAttachment[]): Promise<{ delivered: boolean; info: string }> {
+    if (!this.transporter) {
+      this.logger.log(`
+----- EMAIL (dev) -----
+To: ${msg.to}
+Subject: ${msg.subject}
+Attachments: ${attachments.map((a) => `${a.filename} (${a.content.length} bytes)`).join(', ')}
+
+${msg.text}
+-----------------------`);
+      return { delivered: false, info: 'SMTP is not configured; written to the API log.' };
+    }
+    const r = await this.transporter.sendMail({ from: config().MAIL_FROM, to: msg.to, subject: msg.subject, text: msg.text, attachments });
+    return { delivered: true, info: String(r.messageId ?? r.response ?? '').slice(0, 200) };
   }
 
   private async deliver(msg: MailMessage) {

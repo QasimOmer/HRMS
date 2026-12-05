@@ -2,7 +2,7 @@
 
 import { PERMISSIONS as P, POLICY_CATEGORIES, POLICY_CATEGORY_LABELS, type PolicyCategory } from '@hrms/shared';
 import { FileText, Plus } from 'lucide-react';
-import Link from 'next/link';
+import Link from '@/components/ui/link';
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { useQueryClient } from '@tanstack/react-query';

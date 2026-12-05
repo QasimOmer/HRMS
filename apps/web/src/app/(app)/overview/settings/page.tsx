@@ -1,7 +1,7 @@
 'use client';
 
 import { MODULE_INFO, PERMISSIONS as P, type Module } from '@hrms/shared';
-import { Building2, Clock, CreditCard, Globe2, IdCard, Mail, Package, Sparkles, Timer } from 'lucide-react';
+import { Building2, Clock, CreditCard, Globe2, IdCard, Mail, Package, Sparkles, Timer, FileSignature } from 'lucide-react';
 import { QuickActions, type QuickAction } from '@/components/overview';
 import { Badge, Card, CardBody, CardHeader, KeyValue, PageHeader, Stat } from '@/components/ui/display';
 import { useAuth } from '@/lib/auth';
@@ -21,6 +21,7 @@ export default function SettingsOverviewPage() {
     ...(can(P.ATTENDANCE_MANAGE) ? [{ href: '/settings?tab=schedules', label: 'Working hours', description: 'Shifts and working days', icon: Clock }] : []),
     ...(can(P.TENANT_SETTINGS) ? [{ href: '/settings?tab=id-card', label: 'ID card', description: 'Card design and fields', icon: IdCard }] : []),
     ...(can(P.TENANT_SETTINGS) && hasModule('COMMUNITY') ? [{ href: '/settings?tab=community', label: 'Community', description: 'Birthday post template', icon: Sparkles }] : []),
+    ...(can(P.LETTERS_TEMPLATES_MANAGE) && hasModule('HR_LETTERS') ? [{ href: '/letters?tab=templates', label: 'Letter templates', description: 'HR letters and their emails', icon: FileSignature }] : []),
     ...(can(P.TENANT_SETTINGS) ? [{ href: '/billing', label: 'Billing & plan', description: 'Invoices and payments', icon: CreditCard }] : []),
   ];
 

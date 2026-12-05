@@ -1,7 +1,7 @@
 'use client';
 
-import { PERMISSIONS as P, kpiSubmissionSchema, kpiTargetSchema } from '@hrms/shared';
-import { Plus, Target, Trophy } from 'lucide-react';
+import { PERMISSIONS as P, isSafeHttpUrl, kpiSubmissionSchema, kpiTargetSchema } from '@hrms/shared';
+import { ExternalLink, Plus, Target, Trophy } from 'lucide-react';
 import { useState } from 'react';
 import { DecisionButtons, EmployeeSelect } from '@/components/domain';
 import { Button } from '@/components/ui/button';
@@ -18,7 +18,7 @@ import { AttachmentLinks } from '@/components/file-preview';
 import { FileUpload } from '@/components/ui/file-upload';
 
 interface TargetRow { id: string; employeeId: string; fullName: string; period: string; metric: string; unit: string; targetValue: number; incentiveType: string; incentiveValue: number; achieved: number | null; progress: number | null }
-interface Sub { id: string; employeeId: string; fullName: string; period: string; metric: string; achievedValue: number; targetValue: number | null; unit: string | null; notes: string | null; tlRemarks: string | null; hrRemarks: string | null; status: string; currentStep: string | null; canDecide: boolean; fileIds?: string[] }
+interface Sub { id: string; employeeId: string; fullName: string; period: string; metric: string; achievedValue: number; targetValue: number | null; unit: string | null; notes: string | null; tlRemarks: string | null; hrRemarks: string | null; status: string; currentStep: string | null; canDecide: boolean; fileIds?: string[]; evidenceUrl?: string | null }
 interface Incentive { id: string; fullName: string; period: string; amount: number; status: string }
 
 const fmt = (n: number, unit?: string | null) => (unit && unit.length === 3 && unit === unit.toUpperCase() ? money(n, unit) : `${n.toLocaleString()} ${unit ?? ''}`);
@@ -54,6 +54,7 @@ function SubmitDialog({ open, onOpenChange, targets }: { open: boolean; onOpenCh
         </FormGrid>
         <Field label="Achieved" required error={fieldError(form, 'achievedValue')}>{(a) => <Input {...a} type="number" {...form.register('achievedValue', { valueAsNumber: true })} />}</Field>
         <Field label="Notes" hint="What you did to reach this result">{(a) => <Textarea {...a} rows={3} {...form.register('notes')} />}</Field>
+        <Field label="Link submission (optional)" hint="Paste a link to your evidence, e.g. a Google Sheets or Excel sheet. Make sure your Team Lead can open it." error={fieldError(form, 'evidenceUrl')}>{(a) => <Input {...a} type="url" inputMode="url" placeholder="https://docs.google.com/spreadsheets/…" maxLength={2000} {...form.register('evidenceUrl')} />}</Field>
         <Field label="Proof of work (optional)" hint="Reports, screenshots or documents that show the work done. Up to 5 files.">
           {(a) => <FileUpload {...a} value={files} onChange={setFiles} multiple maxFiles={5} accept=".pdf,image/*" label="Attach files" />}
         </Field>
@@ -93,7 +94,17 @@ function SubsTable({ rows, loading, showName }: { rows?: Sub[]; loading: boolean
       ...(showName ? [{ key: 'n', header: 'Employee', cell: (s: Sub) => <span className="font-medium">{s.fullName}</span> }] : []),
       { key: 'm', header: 'Metric', cell: (s) => <div><p>{s.metric}</p><p className="text-xs text-muted-foreground">{monthLabel(s.period)}</p></div> },
       { key: 'a', header: 'Achieved', cell: (s) => <div className="tabular-nums">{fmt(s.achievedValue, s.unit)}{s.targetValue !== null && <p className="text-xs text-muted-foreground">target {fmt(s.targetValue, s.unit)}</p>}</div> },
-      { key: 'p', header: 'Proof', cell: (s) => (s.fileIds?.length ? <AttachmentLinks base={`/kpi/submissions/${s.id}/files`} count={s.fileIds.length} /> : <span className="text-xs text-muted-foreground">—</span>) },
+      { key: 'p', header: 'Proof', cell: (s) => {
+        const link = s.evidenceUrl && isSafeHttpUrl(s.evidenceUrl) ? s.evidenceUrl : null;
+        if (!s.fileIds?.length && !link) return <span className="text-xs text-muted-foreground">—</span>;
+        return (
+          <div className="space-y-1">
+            {!!s.fileIds?.length && <AttachmentLinks base={`/kpi/submissions/${s.id}/files`} count={s.fileIds.length} />}
+            {/* Opens in a new tab without giving the other site access to this page. */}
+            {link && <a href={link} target="_blank" rel="noopener noreferrer nofollow" title={link} className="inline-flex max-w-48 items-center gap-1 text-xs text-primary hover:underline"><ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden /><span className="truncate">{new URL(link).hostname.replace(/^www\./, '')}</span><span className="sr-only">(opens in a new tab)</span></a>}
+          </div>
+        );
+      } },
       { key: 'r', header: 'Remarks', hideOnMobile: true, cell: (s) => <div className="max-w-xs text-xs text-muted-foreground">{s.notes && <p className="text-foreground">{s.notes}</p>}{s.tlRemarks && <p>TL: {s.tlRemarks}</p>}{s.hrRemarks && <p>HR: {s.hrRemarks}</p>}</div> },
       { key: 's', header: 'Status', cell: (s) => <StatusBadge status={s.status} step={s.currentStep} /> },
       { key: 'x', header: '', cell: (s) => (s.canDecide ? <DecisionButtons path={`/kpi/submissions/${s.id}/decision`} invalidate={['/kpi']} commentLabel="Remarks & feedback" /> : null) },

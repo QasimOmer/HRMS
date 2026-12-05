@@ -1,7 +1,7 @@
 'use client';
 
 import { ArrowLeft } from 'lucide-react';
-import Link from 'next/link';
+import Link from '@/components/ui/link';
 import { use } from 'react';
 import { BarList, Card, CardBody, CardHeader, ErrorState, PageHeader, Skeleton, Stat } from '@/components/ui/display';
 import { useApi } from '@/lib/hooks';

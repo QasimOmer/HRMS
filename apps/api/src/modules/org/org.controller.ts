@@ -19,12 +19,13 @@ import { and, asc, desc, eq, inArray, ne, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { currentUser } from '../../common/context';
 import { Audit, RequireAny } from '../../common/decorators';
-import { badRequest, forbidden } from '../../common/errors';
+import { badRequest, conflict, forbidden } from '../../common/errors';
 import { inIds, one, requireDelete, assertUnused, countWhere, deleteSafely } from '../../common/util';
 import { zp } from '../../common/zod.pipe';
 import { ApprovalsService } from '../../core/approvals.service';
 import { NotificationsService } from '../../core/notifications.service';
 import { DbService } from '../../db/db.service';
+import { AccessService } from '../auth/access.service';
 import {
   departments,
   employees,
@@ -35,6 +36,7 @@ import {
   tenants,
   userRoles,
   workSchedules,
+  employeeShiftAssignments,
   employeePositions,
   foodAllowanceRules,
 } from '../../db/schema';
@@ -54,6 +56,7 @@ export class OrgController {
     private readonly db: DbService,
     private readonly approvals: ApprovalsService,
     private readonly notify: NotificationsService,
+    private readonly access: AccessService,
   ) {}
 
   /* ---------------- Tenant settings ---------------- */
@@ -105,6 +108,16 @@ export class OrgController {
   @Audit('work_schedule.updated', 'work_schedule')
   async updateSchedule(@Param('id', ParseUUIDPipe) id: string, @Body(zp(workScheduleSchema)) body: WorkScheduleInput) {
     const tx = this.db.tx;
+    const cur = one(await tx.select().from(workSchedules).where(eq(workSchedules.id, id)), 'Work schedule');
+    if (cur.isActive && !body.isActive) {
+      // Someone working this shift now would be left without one: move them first.
+      if (cur.isDefault && !body.isDefault) throw badRequest('Make another shift the default before deactivating this one', 'IS_DEFAULT');
+      const nEmp = await countWhere(tx, employees, and(eq(employees.workScheduleId, id), eq(employees.employmentStatus, 'ACTIVE')));
+      const nDept = await countWhere(tx, departments, eq(departments.workScheduleId, id));
+      if (nEmp || nDept) {
+        throw conflict(`This shift is assigned to ${[nEmp && `${nEmp} active employee(s)`, nDept && `${nDept} department(s)`].filter(Boolean).join(' and ')}. Move them to another shift before deactivating it.`, 'SHIFT_IN_USE');
+      }
+    }
     if (body.isDefault) await tx.update(workSchedules).set({ isDefault: false }).where(ne(workSchedules.id, id));
     return one(await tx.update(workSchedules).set(body).where(eq(workSchedules.id, id)).returning(), 'Work schedule');
   }
@@ -120,6 +133,7 @@ export class OrgController {
     assertUnused('This schedule', [
       [await countWhere(tx, employees, eq(employees.workScheduleId, id)), 'employee(s)'],
       [await countWhere(tx, departments, eq(departments.workScheduleId, id)), 'department(s)'],
+      [await countWhere(tx, employeeShiftAssignments, eq(employeeShiftAssignments.workScheduleId, id)), 'shift history record(s)'],
     ]);
     await tx.delete(workSchedules).where(eq(workSchedules.id, id));
     return { id, deleted: true };
@@ -138,6 +152,8 @@ export class OrgController {
         headEmployeeId: departments.headEmployeeId,
         headName: employees.fullName,
         foodAllowanceEnabled: departments.foodAllowanceEnabled,
+        medicalAllowanceEnabled: departments.medicalAllowanceEnabled,
+        medicalAllowanceAmount: departments.medicalAllowanceAmount,
         paidOvertimeEnabled: departments.paidOvertimeEnabled,
         workScheduleId: departments.workScheduleId,
         isActive: departments.isActive,
@@ -198,11 +214,15 @@ export class OrgController {
   /* ---------------- Levels & salary bands (B7) ---------------- */
 
   @Get('levels')
-  levels(@Query('departmentId') departmentId?: string) {
+  async levels(@Query('departmentId') departmentId?: string) {
     const q = this.db.tx.select().from(levels);
     const parsed = departmentId ? z.uuid().safeParse(departmentId) : null;
     if (parsed && !parsed.success) throw badRequest('Invalid departmentId');
-    return (parsed ? q.where(eq(levels.departmentId, parsed.data)) : q).orderBy(asc(levels.departmentId), asc(levels.rank));
+    const rows = await (parsed ? q.where(eq(levels.departmentId, parsed.data)) : q).orderBy(asc(levels.departmentId), asc(levels.rank));
+    // Salary bands are confidential: everyone may see the levels, only people who work with salaries see the pay.
+    const perms = currentUser().permissions;
+    const seesPay = [P.DEPARTMENTS_MANAGE, P.EMPLOYEES_MANAGE, P.EMPLOYEES_READ_ALL, P.PROMOTIONS_MANAGE, P.PAYROLL_READ_ALL].some((p) => perms.has(p));
+    return seesPay ? rows : rows.map((l) => ({ ...l, defaultSalary: null, minSalary: null, maxSalary: null }));
   }
 
   @Post('levels')
@@ -288,7 +308,7 @@ export class OrgController {
   @Audit('team.created', 'team')
   async createTeam(@Body(zp(teamSchema)) body: z.infer<typeof teamSchema>) {
     const tx = this.db.tx;
-    const lead = one(await tx.select().from(employees).where(eq(employees.id, body.leadEmployeeId)), 'Team lead');
+    const lead = await this.assertTeamPlacement(body);
     const team = one(await tx.insert(teams).values({ ...body, tenantId: currentUser().tenantId }).returning());
     // Make sure the lead holds the Team Lead role.
     if (lead.userId) {
@@ -302,10 +322,41 @@ export class OrgController {
   @Audit('team.updated', 'team')
   async updateTeam(@Param('id', ParseUUIDPipe) id: string, @Body(zp(teamSchema.extend({ isActive: z.boolean().default(true) }))) body: z.infer<typeof teamSchema> & { isActive: boolean }) {
     const tx = this.db.tx;
+    const before = one(await tx.select().from(teams).where(eq(teams.id, id)), 'Team');
+    const lead = await this.assertTeamPlacement(body, id);
+    if (body.departmentId !== before.departmentId) {
+      // A team belongs to one department: its members must already be in the new department.
+      const [{ n }] = (await tx
+        .select({ n: sql<number>`count(*)::int` })
+        .from(teamMembers)
+        .innerJoin(employees, eq(employees.id, teamMembers.employeeId))
+        .where(and(eq(teamMembers.teamId, id), ne(employees.departmentId, body.departmentId)))) as [{ n: number }];
+      if (n) throw badRequest(`${n} member(s) of this team are in another department. Move or remove them before changing the team's department.`, 'MEMBERS_OTHER_DEPARTMENT');
+    }
     const team = one(await tx.update(teams).set(body).where(eq(teams.id, id)).returning(), 'Team');
-    const [lead] = await tx.select().from(employees).where(eq(employees.id, body.leadEmployeeId));
-    if (lead?.userId) await tx.insert(userRoles).values({ tenantId: team.tenantId, userId: lead.userId, role: 'TEAM_LEAD' }).onConflictDoNothing();
+    // The (new) lead leads the team rather than being one of its members.
+    await tx.delete(teamMembers).where(and(eq(teamMembers.teamId, id), eq(teamMembers.employeeId, body.leadEmployeeId)));
+    if (lead.userId) await tx.insert(userRoles).values({ tenantId: team.tenantId, userId: lead.userId, role: 'TEAM_LEAD' }).onConflictDoNothing();
+    if (lead.userId) this.access.forget(lead.userId);
     return team;
+  }
+
+  /**
+   * Team rules: an active department, an active lead, and a name that is unique within the department
+   * (ignoring case and spaces). A department can have any number of teams, each with its own lead.
+   */
+  private async assertTeamPlacement(body: { name: string; departmentId: string; leadEmployeeId: string }, teamId?: string) {
+    const tx = this.db.tx;
+    const dept = one(await tx.select().from(departments).where(eq(departments.id, body.departmentId)), 'Department');
+    if (!dept.isActive) throw badRequest('This department is inactive', 'DEPARTMENT_INACTIVE');
+    const lead = one(await tx.select().from(employees).where(eq(employees.id, body.leadEmployeeId)), 'Team lead');
+    if (lead.employmentStatus !== 'ACTIVE') throw badRequest('The Team Lead must be an active employee', 'LEAD_INACTIVE');
+    const [clash] = await tx
+      .select({ id: teams.id })
+      .from(teams)
+      .where(and(eq(teams.departmentId, body.departmentId), sql`lower(btrim(${teams.name})) = lower(btrim(${body.name}))`, teamId ? ne(teams.id, teamId) : undefined));
+    if (clash) throw badRequest(`${dept.name} already has a team called "${body.name.trim()}". Choose another name.`, 'TEAM_NAME_TAKEN');
+    return lead;
   }
 
   private assertTeamAccess(teamId: string) {
@@ -363,6 +414,8 @@ export class OrgController {
     if (body.employeeId === team.leadEmployeeId) throw badRequest('The team lead cannot be a member of their own team');
     const emp = one(await tx.select().from(employees).where(eq(employees.id, body.employeeId)), 'Employee');
     if (emp.employmentStatus !== 'ACTIVE') throw badRequest('Only active employees can join a team');
+    // Teams sit inside their department: moving between teams never changes someone's department.
+    if (emp.departmentId !== team.departmentId) throw badRequest(`${emp.fullName} is in another department. Change their department first (Edit employee or Promotion), then add them to a team there.`, 'OTHER_DEPARTMENT');
     const [existing] = await tx
       .select({ teamId: teamMembers.teamId, teamName: teams.name, leadName: employees.fullName })
       .from(teamMembers)
@@ -412,6 +465,9 @@ export class OrgController {
   private async applyTransfer(requestId: string) {
     const tx = this.db.tx;
     const r = one(await tx.select().from(teamTransferRequests).where(eq(teamTransferRequests.id, requestId)));
+    const [emp] = await tx.select({ departmentId: employees.departmentId }).from(employees).where(eq(employees.id, r.employeeId));
+    const [to] = await tx.select({ departmentId: teams.departmentId }).from(teams).where(eq(teams.id, r.toTeamId));
+    if (!emp || !to || emp.departmentId !== to.departmentId) throw badRequest('The employee is no longer in this team\'s department, so the transfer cannot be applied.', 'OTHER_DEPARTMENT');
     await tx.delete(teamMembers).where(eq(teamMembers.employeeId, r.employeeId));
     await tx.insert(teamMembers).values({ tenantId: r.tenantId, teamId: r.toTeamId, employeeId: r.employeeId });
   }

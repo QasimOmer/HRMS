@@ -1,10 +1,12 @@
-import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, Put, Query } from '@nestjs/common';
 import {
   PERMISSIONS as P,
   employeeListQuery,
   employeeSchema,
   employeeUpdateSchema,
   promotionSchema,
+  shiftAssignmentSchema,
+  type ShiftAssignmentInput,
   selfProfileSchema,
   terminateSchema,
   selfProfileUpdateSchema,
@@ -59,6 +61,19 @@ export class EmployeesController {
   @Audit('employee.updated', 'employee')
   update(@Param('id', ParseUUIDPipe) id: string, @Body(zp(employeeUpdateSchema)) body: EmployeeUpdateInput) {
     return this.svc.update(id, body);
+  }
+
+  /** Shift Assignment: change the employee's shift (from today; earlier attendance keeps its shift). */
+  @Put('employees/:id/shift')
+  @RequireAny(P.EMPLOYEES_MANAGE)
+  @Audit('employee.shift_assigned', 'employee')
+  assignShift(@Param('id', ParseUUIDPipe) id: string, @Body(zp(shiftAssignmentSchema)) body: ShiftAssignmentInput) {
+    return this.svc.assignShift(id, body.workScheduleId);
+  }
+
+  @Get('employees/:id/shifts')
+  shiftHistory(@Param('id', ParseUUIDPipe) id: string) {
+    return this.svc.shiftHistory(id);
   }
 
   @Post('employees/:id/terminate')
@@ -141,6 +156,11 @@ export class EmployeesController {
   @Get('directory/org-chart')
   orgChart() {
     return this.svc.orgChart();
+  }
+
+  @Get('directory/org-structure')
+  orgStructure() {
+    return this.svc.orgStructure();
   }
 
   @Get('headcount')

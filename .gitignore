@@ -15,3 +15,6 @@ storage/
 
 # Vercel CLI link (local only)
 .vercel/
+
+# audit test output (may contain test credentials)
+scripts/audit/*.json

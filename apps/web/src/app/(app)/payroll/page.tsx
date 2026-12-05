@@ -17,7 +17,7 @@ import { useAction, useApi } from '@/lib/hooks';
 import { DeleteButton } from '@/components/delete-button';
 
 interface Run { id: string; period: string; status: string; currentStep: string | null; totalGross: number; totalNet: number; employeeCount: number; processedAt: string | null; canDecide: boolean }
-interface Comp { id: string; kind: string; code: string; label: string; amount: number; isPercentOfBasic: boolean; employeeName: string | null; departmentName: string | null; isActive: boolean }
+interface Comp { id: string; kind: string; code: string; label: string; amount: number; isPercentOfBasic: boolean; employeeName: string | null; departmentName: string | null; isActive: boolean; isTax?: boolean }
 
 function Runs() {
   const router = useRouter();
@@ -50,7 +50,7 @@ function Components() {
   const { can, me } = useAuth();
   const { data, isLoading } = useApi<Comp[]>('/payroll/components');
   const [open, setOpen] = useState(false);
-  const form = useZodForm(salaryComponentSchema, { kind: 'ALLOWANCE', code: '', label: '', amount: 0, isPercentOfBasic: false, employeeId: null, departmentId: null, isActive: true });
+  const form = useZodForm(salaryComponentSchema, { kind: 'ALLOWANCE', code: '', label: '', amount: 0, isPercentOfBasic: false, employeeId: null, departmentId: null, isActive: true, isTax: false });
   const add = useAction('post', '/payroll/components', { invalidate: ['/payroll/components'], success: 'Component added', onSuccess: () => { setOpen(false); form.reset(); } });
   const nul = { setValueAs: (v: string) => (v === '' ? null : v) };
   return (
@@ -58,7 +58,7 @@ function Components() {
       <CardHeader title="Allowances & deductions" description="Included automatically in every payroll run for the people they apply to." action={can(P.PAYROLL_PROCESS) && <Button size="sm" onClick={() => setOpen(true)}><Plus className="h-4 w-4" /> Add</Button>} />
       <DataTable loading={isLoading} rows={data} rowKey={(c) => c.id} empty="No components yet" columns={[
         { key: 'l', header: 'Name', cell: (c) => <div><p className="font-medium">{c.label}</p><p className="font-mono text-xs text-muted-foreground">{c.code}</p></div> },
-        { key: 'k', header: 'Type', cell: (c) => <Badge tone={c.kind === 'ALLOWANCE' ? 'success' : 'danger'}>{c.kind.toLowerCase()}</Badge> },
+        { key: 'k', header: 'Type', cell: (c) => <div className="flex flex-wrap gap-1"><Badge tone={c.kind === 'ALLOWANCE' ? 'success' : 'danger'}>{c.kind.toLowerCase()}</Badge>{c.isTax && <Badge tone="warning">tax</Badge>}</div> },
         { key: 'a', header: 'Amount', cell: (c) => (c.isPercentOfBasic ? `${c.amount}% of basic` : money(c.amount, me?.tenant.currency)) },
         { key: 's', header: 'Applies to', cell: (c) => c.employeeName ?? c.departmentName ?? 'Everyone' },
         { key: 'x', header: '', cell: (c) => <div className="flex items-center justify-end gap-1">{!c.isActive && <Badge>inactive</Badge>}<DeleteButton iconOnly path={`/payroll/components/${c.id}`} what={`"${c.label}"`} invalidate={['/payroll/components']} /></div> },
@@ -74,6 +74,7 @@ function Components() {
             <Field label="Amount" required error={fieldError(form, 'amount')}>{(a) => <Input {...a} type="number" step="0.01" {...form.register('amount', { valueAsNumber: true })} />}</Field>
             <Checkbox className="mt-7" label="Percentage of basic salary" {...form.register('isPercentOfBasic')} />
           </FormGrid>
+          {form.watch('kind') === 'DEDUCTION' && <Checkbox label="This deduction is tax (shown as tax deducted in financial reports)" {...form.register('isTax')} />}
           <FormGrid>
             <Field label="Only for department">{(a) => <DepartmentSelect {...a} includeAll="All departments" {...form.register('departmentId', nul)} />}</Field>
             <Field label="Only for employee">{(a) => <EmployeeSelect {...a} placeholder="All employees" value={(form.watch('employeeId') as string | null | undefined) ?? ''} onChange={(e) => form.setValue('employeeId', (e.target.value || null) as never, { shouldDirty: true, shouldValidate: true })} />}</Field>

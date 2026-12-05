@@ -35,6 +35,8 @@ function mockTx(rows: Map<unknown, unknown[]>) {
     return b;
   };
   const tx = {
+    // Raw SQL (row locks, "is this file used elsewhere?" counts): nothing is in use.
+    execute: async () => ({ rows: [{ n: 0 }] }),
     select: () => chain({}),
     insert: (t: unknown) => chain({ table: t }),
     update: (t: unknown) => chain({ table: t, result: () => [{ id: 'r' }] }),
@@ -44,7 +46,7 @@ function mockTx(rows: Map<unknown, unknown[]>) {
 }
 
 describe('employee profile redaction', () => {
-  const svc = new EmployeesService(null as never, null as never, null as never, null as never);
+  const svc = new EmployeesService(null as never, null as never, null as never, null as never, null as never);
   const redact = (row: Record<string, unknown>, u: AuthUser) => (svc as unknown as { redact: (r: unknown, u: AuthUser) => Record<string, unknown> }).redact(row, u);
   const row = { id: EMP, contactNo: '+92 3001234567', hidePhone: true, dependents: 2, cnic: '35202-1234567-1', fatherCnic: null, basicSalary: 1000 };
 
@@ -133,13 +135,36 @@ describe('profile records: who may add, change and see what', () => {
   });
 
   it('once submitted, entries of every kind can only be edited or deleted by HR', async () => {
-    const { ctl } = setup({});
+    const { ctl } = setup({}, [[employeeEducations, [{ n: 2 }]], [employeeExperiences, [{ id: 'r', fileId: null }]]]);
     for (const kind of ['experience', 'education', 'certifications', 'references'] as const) {
       await expect(as(self, () => ctl.update(EMP, kind, 'r', kind === 'education' ? edu : exp))).rejects.toMatchObject({ status: 403 });
       await expect(as(self, () => ctl.remove(EMP, kind, 'r'))).rejects.toMatchObject({ status: 403 });
       await expect(as(hr, () => ctl.remove(EMP, kind, 'r'))).resolves.toMatchObject({ deleted: true });
     }
     await expect(as(hr, () => ctl.update(EMP, 'experience', 'r', exp))).resolves.toMatchObject({ recordId: 'r' });
+  });
+
+  it('the last education entry cannot be deleted (at least one is required)', async () => {
+    const { ctl } = setup({}, [[employeeEducations, [{ n: 1 }]]]);
+    await expect(as(hr, () => ctl.remove(EMP, 'education', 'r'))).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('entries identical to ones already saved (or repeated in the batch) are not stored twice', async () => {
+    const { ctl, writes } = setup({}, [[employeeEducations, [{ ...edu, id: 'old' }]]]);
+    await expect(as(hr, () => ctl.add(EMP, 'education', { items: [edu, { ...edu, degreeTitle: 'MBA' }, { ...edu, degreeTitle: 'mba ' }] }))).resolves.toMatchObject({ added: 1, skippedDuplicates: 2 });
+    expect(writes.find((w) => w.op === 'insert')?.value).toHaveLength(1);
+  });
+
+  it('one document cannot be attached to two entries', async () => {
+    const fid = '33333333-3333-4333-8333-333333333333';
+    const { ctl } = setup({});
+    await expect(as(hr, () => ctl.add(EMP, 'education', { items: [{ ...edu, fileId: fid }, { ...edu, degreeTitle: 'MBA', fileId: fid }] }))).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('editing other details keeps the existing document', async () => {
+    const { ctl, writes } = setup({}, [[employeeEducations, [{ id: 'r', fileId: 'keep-me' }]]]);
+    await expect(as(hr, () => ctl.update(EMP, 'education', 'r', { ...edu, grade: '3.5' }))).resolves.toMatchObject({ fileId: 'keep-me' });
+    expect(writes.find((w) => w.op === 'update' && w.table === employeeEducations)?.value).toMatchObject({ fileId: 'keep-me', grade: '3.5' });
   });
 
   it('employees can still add new experience after submitting earlier entries', async () => {

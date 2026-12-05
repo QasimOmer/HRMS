@@ -1,7 +1,7 @@
 'use client';
 
 import type { LucideIcon } from 'lucide-react';
-import Link from 'next/link';
+import Link from '@/components/ui/link';
 import { Card, CardBody, CardHeader } from '@/components/ui/display';
 
 export interface QuickAction {

@@ -17,14 +17,15 @@ import {
   overtimeDecisionSchema,
   type DecisionInput,
   type PunchType,
+  allowanceSettings,
 } from '@hrms/shared';
-import { and, asc, desc, eq, gte, inArray, isNull, lte, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNull, lt, lte, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { als, currentUser } from '../../common/context';
 import { randomToken, sha256 } from '../../common/crypto';
 import { Audit, Public, RequireAny, SkipAudit, SkipCsrf, RequireModule } from '../../common/decorators';
 import { badRequest, forbidden } from '../../common/errors';
-import { addDays, localMinutes, monthRange, todayIn, zonedInstant } from '../../common/tz';
+import { localMinutes, monthRange, todayIn } from '../../common/tz';
 import { one, scoped } from '../../common/util';
 import { zp } from '../../common/zod.pipe';
 import { ApprovalsService } from '../../core/approvals.service';
@@ -40,12 +41,11 @@ import {
   deviceSerials,
   departments,
   employees,
-  foodAllowanceRules,
   heldPunches,
   overtimeRecords,
   wfhRequests,
 } from '../../db/schema';
-import { foodEligibleDays } from '../payroll/payroll.logic';
+import { officeAllowanceDays } from '../payroll/payroll.logic';
 import { AttendanceService } from './attendance.service';
 import { scheduledNetMinutes } from './attendance.logic';
 import { ONLINE_WINDOW_MS } from './biometric';
@@ -226,12 +226,14 @@ export class AttendanceController {
 
   /** My punches today and what I can do next (sign in, take a break, end the break, sign out). */
   private async clock(employeeId: string) {
-    const t = await this.svc.tenant();
-    const today = todayIn(t.timezone);
+    // The current shift day, not the calendar day: after midnight the person can still sign out of the shift they started.
+    const cal = await this.svc.shiftCalendarFor(employeeId);
+    const today = cal.dateOf(new Date());
+    const [from, to] = cal.window(today);
     const punches = await this.db.tx
       .select({ type: attendancePunches.type, at: attendancePunches.punchedAt, source: attendancePunches.source })
       .from(attendancePunches)
-      .where(and(eq(attendancePunches.employeeId, employeeId), gte(attendancePunches.punchedAt, zonedInstant(today, '00:00', t.timezone)), lte(attendancePunches.punchedAt, zonedInstant(addDays(today, 1), '00:00', t.timezone))))
+      .where(and(eq(attendancePunches.employeeId, employeeId), gte(attendancePunches.punchedAt, from), lt(attendancePunches.punchedAt, to)))
       .orderBy(asc(attendancePunches.punchedAt));
     const [wfh] = await this.db.tx
       .select({ id: wfhRequests.id, status: wfhRequests.status, currentStep: wfhRequests.currentStep })
@@ -429,11 +431,10 @@ export class AttendanceController {
     const avg = (xs: number[]) => (xs.length ? Math.round(xs.reduce((a, x) => a + x, 0) / xs.length) : null);
     const avgIn = avg(withIn.map((d) => localMinutes(d.checkIn!, t.timezone)));
 
-    const [emp] = await tx.select({ departmentId: employees.departmentId }).from(employees).where(eq(employees.id, employeeId));
-    const [rule] = emp
-      ? await tx.select().from(foodAllowanceRules).innerJoin(departments, eq(departments.id, foodAllowanceRules.departmentId)).where(and(eq(foodAllowanceRules.departmentId, emp.departmentId), eq(foodAllowanceRules.isActive, true), eq(departments.foodAllowanceEnabled, true)))
-      : [];
-    const foodDays = rule ? foodEligibleDays(rule.food_allowance_rules, days) : null;
+    // D4: company-wide food allowance, office days only (remote employees and work-from-home days never count).
+    const [emp] = await tx.select({ workArrangement: employees.workArrangement }).from(employees).where(eq(employees.id, employeeId));
+    const food = allowanceSettings(t.settings.allowances).food;
+    const foodDays = emp && food.enabled ? officeAllowanceDays(food, days, emp.workArrangement === 'REMOTE') : null;
 
     // 6-month trend ending at the selected month.
     const [y, m] = month.split('-').map(Number) as [number, number];
@@ -551,10 +552,10 @@ export class AttendanceController {
 
   private async applyCorrection(id: string) {
     const c = one(await this.db.tx.select().from(attendanceCorrections).where(eq(attendanceCorrections.id, id)));
-    const t = await this.svc.tenant();
     const punches = [];
-    if (c.checkIn) punches.push({ employeeId: c.employeeId, at: zonedInstant(c.date, c.checkIn.slice(0, 5), t.timezone), type: 'IN' as const, note: `Correction ${c.id}` });
-    if (c.checkOut) punches.push({ employeeId: c.employeeId, at: zonedInstant(c.date, c.checkOut.slice(0, 5), t.timezone), type: 'OUT' as const, note: `Correction ${c.id}` });
+    const { inAt, outAt } = await this.svc.correctionTimes(c.employeeId, c.date, c.checkIn ?? undefined, c.checkOut ?? undefined);
+    if (inAt) punches.push({ employeeId: c.employeeId, at: inAt, type: 'IN' as const, note: `Correction ${c.id}` });
+    if (outAt) punches.push({ employeeId: c.employeeId, at: outAt, type: 'OUT' as const, note: `Correction ${c.id}` });
     await this.svc.ingest(punches, 'CORRECTION');
   }
 
@@ -573,13 +574,16 @@ export class AttendanceController {
     note: z.string().trim().min(3).max(300),
   }))) body: { employeeId: string; date: string; checkIn?: string; checkOut?: string; note: string }) {
     if (!body.checkIn && !body.checkOut) throw badRequest('Enter a check-in or check-out time');
-    if (body.checkIn && body.checkOut && body.checkOut <= body.checkIn) throw badRequest('Check-out must be after check-in');
+    if (body.checkIn && body.checkOut && body.checkOut === body.checkIn) throw badRequest('Check-out must be after check-in');
     const t = await this.svc.tenant();
     if (body.date > todayIn(t.timezone)) throw badRequest('You cannot correct a future day');
     const note = `Corrected by ${currentUser().email}: ${body.note}`;
+    // A check-out earlier than the check-in is after midnight (e.g. 6 pm → 12:30 am).
+    const { inAt, outAt } = await this.svc.correctionTimes(body.employeeId, body.date, body.checkIn, body.checkOut);
+    if (outAt && outAt > new Date()) throw badRequest('Check-out cannot be in the future', 'FUTURE_TIME');
     const punches = [];
-    if (body.checkIn) punches.push({ employeeId: body.employeeId, at: zonedInstant(body.date, body.checkIn, t.timezone), type: 'IN' as const, note });
-    if (body.checkOut) punches.push({ employeeId: body.employeeId, at: zonedInstant(body.date, body.checkOut, t.timezone), type: 'OUT' as const, note });
+    if (inAt) punches.push({ employeeId: body.employeeId, at: inAt, type: 'IN' as const, note });
+    if (outAt) punches.push({ employeeId: body.employeeId, at: outAt, type: 'OUT' as const, note });
     await this.svc.ingest(punches, 'CORRECTION');
     const [day] = await this.db.tx.select().from(attendanceDays).where(and(eq(attendanceDays.employeeId, body.employeeId), eq(attendanceDays.date, body.date)));
     return { id: body.employeeId, day: day ?? null };

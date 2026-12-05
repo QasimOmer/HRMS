@@ -1,13 +1,14 @@
 'use client';
 
 import { PERMISSIONS as P } from '@hrms/shared';
-import { FileText, FilePen, LifeBuoy, MessageSquareWarning, ScrollText, ShieldAlert, Vote } from 'lucide-react';
-import Link from 'next/link';
+import { FileSignature, FileText, FilePen, LifeBuoy, MessageSquareWarning, ScrollText, ShieldAlert, Vote } from 'lucide-react';
+import Link from '@/components/ui/link';
 import { QuickActions, type QuickAction } from '@/components/overview';
 import { Card, CardHeader, EmptyState, ErrorState, PageHeader, Skeleton, Stat, StatusBadge } from '@/components/ui/display';
 import { useAuth } from '@/lib/auth';
 import { date, humanize, relative } from '@/lib/format';
 import { useApi } from '@/lib/hooks';
+import { LettersCard, type IssuedLetter, type LettersSummary } from '@/components/letters';
 
 interface ComplianceOverview {
   publishedPolicies: number;
@@ -18,6 +19,9 @@ interface ComplianceOverview {
   draftPolicies?: number;
   openComplaints?: number;
   openQueriesAll?: number;
+  /** HR letters (plan module HR_LETTERS): the company register for issuers, own letters for everyone else. */
+  issuedLetters?: LettersSummary;
+  myLetters?: IssuedLetter[];
 }
 
 /** Compliance overview: my numbers first, then (for managers) what needs attention, quick actions and recent items. */
@@ -32,6 +36,7 @@ export default function ComplianceOverviewPage() {
     { href: '/complaints', label: 'Report a concern', description: 'Anonymous complaint', icon: MessageSquareWarning },
     { href: '/surveys', label: 'Surveys', description: 'Share your feedback', icon: Vote },
     ...(hasModule('COMMUNITY') ? [{ href: '/guidelines', label: 'Community guidelines', icon: ScrollText }] : []),
+    ...(hasModule('HR_LETTERS') && can(P.LETTERS_ISSUE) ? [{ href: '/letters', label: 'Issue a letter', description: 'Official HR letters', icon: FileSignature }] : []),
   ];
 
   return (
@@ -61,6 +66,8 @@ export default function ComplianceOverviewPage() {
           )}
 
           <QuickActions actions={actions} />
+
+          {(data.issuedLetters || !!data.myLetters?.length) && <LettersCard summary={data.issuedLetters} mine={data.myLetters} />}
 
           <div className="grid gap-3 lg:grid-cols-2">
             {data.myQueries && (

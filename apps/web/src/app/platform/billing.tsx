@@ -2,7 +2,7 @@
 
 import { DEFAULT_INVOICE_TEMPLATE, PAYMENT_METHOD_KINDS, PAYMENT_METHOD_LABELS, paymentMethodSchema, type BillingStatus, type InvoiceTemplate } from '@hrms/shared';
 import { Ban, CheckCircle2, CreditCard, Pencil, Plus, ReceiptText, XCircle } from 'lucide-react';
-import Link from 'next/link';
+import Link from '@/components/ui/link';
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Badge, Card, CardBody, CardHeader, EmptyState } from '@/components/ui/display';
